@@ -1,0 +1,20 @@
+Guarda Tokens — Doble Licencia Libre Disyuntiva (EUPL-1.2 OR AGPL-3.0-only)
+================================================================================
+
+Copyright (c) Guarda Tokens Contributors
+
+Este software se distribuye bajo una doble licencia libre disyuntiva.
+Puedes elegir utilizar, modificar y redistribuir esta obra bajo los terminos de
+CUALQUIERA de las siguientes dos licencias alternativas:
+
+1. European Union Public Licence v. 1.2 (EUPL-1.2)
+   Texto completo en: LICENSES/EUPL-1.2.txt
+
+2. GNU Affero General Public License v3.0 (AGPL-3.0-only)
+   Texto completo en: LICENSES/AGPL-3.0-only.txt
+
+SPDX-License-Identifier: EUPL-1.2 OR AGPL-3.0-only
+
+Todas las contribuciones aceptadas se incorporan bajo ambas licencias
+alternativas y requieren certificacion de origen mediante el Developer
+Certificate of Origin v1.1 (archivo DCO, Signed-off-by).

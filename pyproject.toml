@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "guarda-tokens"
+version = "0.1.0"
+description = "CLI (`gt`), auditor SQLite de transcripts y API JSON local para ahorrar tokens en agentes de programacion (Antigravity, OpenCode, etc.)."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "EUPL-1.2 OR AGPL-3.0-only" }
+dependencies = []
+
+[project.scripts]
+gt = "guarda_tokens.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
