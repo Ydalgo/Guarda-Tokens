@@ -87,6 +87,51 @@ class TestIntegracionE2E(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertEqual([s["nombre"] for s in sym["simbolos"]], ["alpha", "beta"])
 
+            rc, ver = _run_gt("version")
+            self.assertEqual(rc, 0)
+            self.assertEqual(ver["schema"], "gt/v1")
+            self.assertEqual(ver["tool"], "gt")
+            self.assertIn("norma", ver["ecosistema"])
+
+            rc, doc = _run_gt("doctor")
+            self.assertEqual(rc, 0)
+            self.assertEqual(doc["schema"], "gt/v1")
+            self.assertIn("gtm", doc["herramientas"])
+            self.assertIn("norma", doc["herramientas"])
+
+            # --compact --envelope emite JSON en 1 sola linea con schema gt/v1
+            proc_env = subprocess.run(
+                [sys.executable, "-m", "guarda_tokens.cli", "--compact", "--envelope", "deps"],
+                capture_output=True,
+                text=True,
+                env=_env_cli(),
+                timeout=15,
+            )
+            self.assertEqual(proc_env.returncode, 0)
+            self.assertEqual(len(proc_env.stdout.strip().splitlines()), 1)
+            wrapped = json.loads(proc_env.stdout)
+            self.assertEqual(wrapped["schema"], "gt/v1")
+            self.assertTrue(wrapped["ok"])
+            self.assertEqual(wrapped["command"], "deps")
+            self.assertIn("norma", wrapped["data"]["opcionales"])
+
+            # -V / --version
+            proc_v = subprocess.run(
+                [sys.executable, "-m", "guarda_tokens.cli", "--version"],
+                capture_output=True,
+                text=True,
+                env=_env_cli(),
+                timeout=15,
+            )
+            self.assertEqual(proc_v.returncode, 0)
+            self.assertTrue(proc_v.stdout.strip().startswith("gt "))
+
+            rc, upd = _run_gt("update", "--check", "--no-pull")
+            self.assertEqual(rc, 0)
+            self.assertTrue(upd["ok"])
+            self.assertEqual(upd["modo"], "check")
+            self.assertIn("pilares", upd)
+
     def test_cli_read_utf8_con_emoji_en_cp1252(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             f = Path(tmp) / "emoji.md"
@@ -158,6 +203,20 @@ class TestIntegracionE2E(unittest.TestCase):
                 st, inb = _http_json(f"{base}/api/jobs/inbox")
                 self.assertEqual(st, 200)
                 self.assertTrue(inb["ok"])
+
+                # GET /api/doctor
+                st, doc = _http_json(f"{base}/api/doctor")
+                self.assertEqual(st, 200)
+                self.assertEqual(doc["schema"], "gt/v1")
+                self.assertIn("gtm", doc["herramientas"])
+                self.assertIn("norma", doc["herramientas"])
+
+                # POST /api/update (check_only, sin pull ni red)
+                upd_body = json.dumps({"check_only": True, "pull": False}).encode("utf-8")
+                st, upd = _http_json(f"{base}/api/update", method="POST", body=upd_body)
+                self.assertEqual(st, 200)
+                self.assertTrue(upd["ok"])
+                self.assertEqual(upd["modo"], "check")
             finally:
                 srv.shutdown()
                 srv.server_close()

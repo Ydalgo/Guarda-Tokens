@@ -28,6 +28,14 @@ MODULOS_INTERNOS: dict[str, dict[str, str]] = {
         "capa": "base",
         "responsabilidad": "Registro canonico de modulos internos y herramientas externas opcionales.",
     },
+    "ecosistema": {
+        "capa": "base",
+        "responsabilidad": "Contrato unificado gt/v1 (--envelope, --compact), diagnostico `gt doctor` y versionado del ecosistema.",
+    },
+    "actualizador": {
+        "capa": "infraestructura",
+        "responsabilidad": "Autoactualizacion desde GitHub (`gt update`), instalacion de pilares faltantes (`gtm`, `norma`) y sincronizacion de integraciones.",
+    },
     "herramientas_ahorro": {
         "capa": "dominio",
         "responsabilidad": "Herramientas compactas JSON (symbols, search, log, verify, sql).",
@@ -71,6 +79,10 @@ HERRAMIENTAS_EXTERNAS_OPCIONALES: dict[str, dict[str, str]] = {
     "gtm": {
         "ejecutable": "gtm",
         "delegacion": "Todas las operaciones Git/GitHub y autenticacion por token.",
+    },
+    "norma": {
+        "ejecutable": "norma",
+        "delegacion": "Gobernanza documental, estado, verificacion y auditoria del repositorio.",
     },
     "node": {
         "ejecutable": "node",

@@ -31,7 +31,9 @@ python -m unittest discover -s tests -p "test_*.py" -v
 15. `test_cli_comandos_principales` (E2E) — Ejecucion real de `gt deps`, `tree`, `read` (ETag), `format-json` y `node`.
 16. `test_api_http_nodos_etag_json_reparado_y_jobs` (E2E) — Flujo HTTP real sobre `/api/nodes`, `/api/node`, `/api/telemetry`, `/api/format-json`, `/api/job` y `/api/jobs/inbox`.
 17. `test_cli_read_utf8_con_emoji_en_cp1252` (E2E) — Verifica `gt read` con emojis (`✅`, `🚀`) bajo `PYTHONUTF8=0` y `PYTHONIOENCODING=cp1252`.
+18. `test_ecosistema_contrato_unificado_y_doctor` — Verifica envelope `gt/v1`, `obtener_version_info()`, `diagnosticar_ecosistema()`, `norma.run` y `eco.doctor`.
+19. `test_actualizador_integraciones_y_pilares_faltantes` — Verifica sincronizacion no destructiva e idempotente de reglas de agente, deteccion e instalacion simulada de pilares faltantes (`git clone` + `pip install -e`) y `ejecutar_actualizacion` en modo `check`.
 
 ## Ultimo resultado verificado (2026-12-25)
-- `py_compile` en todos los modulos de `src/guarda_tokens/`: **OK**.
-- Suite `unittest` (unitarias + E2E): **17/17 pruebas OK** en `5.933s`.
+- `py_compile` / `compileall` en `src/guarda_tokens/`: **OK**.
+- Suite `unittest` (unitarias + E2E): **19/19 pruebas OK** en `8.852s`.

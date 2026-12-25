@@ -12,6 +12,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from guarda_tokens import __version__
+from guarda_tokens.actualizador import ejecutar_actualizacion
 from guarda_tokens.arbol_motor import MotorArbolHibrido
 from guarda_tokens.auditor import generar_informe_compacto, indexar_transcripts
 from guarda_tokens.configuracion import (
@@ -20,6 +21,7 @@ from guarda_tokens.configuracion import (
     JOB_TIMEOUT_S_DEFECTO,
     SYNC_WAIT_MS_DEFECTO,
 )
+from guarda_tokens.ecosistema import diagnosticar_ecosistema
 from guarda_tokens.jobs import GestorJobs
 from guarda_tokens.json_reparador import reparar_json
 from guarda_tokens.herramientas_ahorro import (
@@ -70,6 +72,9 @@ class HandlerGuardaTokens(BaseHTTPRequestHandler):
 
         if ruta == "/api/health":
             self._enviar_json(HTTPStatus.OK, {"ok": True, "servicio": "guarda-tokens", "version": __version__})
+            return
+        if ruta == "/api/doctor":
+            self._enviar_json(HTTPStatus.OK, diagnosticar_ecosistema())
             return
         if ruta == "/api/symbols":
             path = (qs.get("path") or [""])[0]
@@ -139,6 +144,17 @@ class HandlerGuardaTokens(BaseHTTPRequestHandler):
             self._enviar_json(status, res)
             return
 
+        if ruta == "/api/update":
+            res = ejecutar_actualizacion(
+                check_only=bool(body.get("check_only", True)),
+                pull=bool(body.get("pull", True)),
+                update_integrations=bool(body.get("update_integrations", True)),
+                install_missing=bool(body.get("install_missing", False)),
+                sync_ecosystem=bool(body.get("sync_ecosystem", False)),
+                tools_dir=body.get("tools_dir"),
+            )
+            self._enviar_json(HTTPStatus.OK if res.get("ok", True) else HTTPStatus.BAD_REQUEST, res)
+            return
         if ruta == "/api/verify":
             res = verificar_rapido(
                 archivos_py=body.get("py"),

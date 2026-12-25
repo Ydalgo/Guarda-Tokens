@@ -11,6 +11,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
+from unittest.mock import patch
+
+from guarda_tokens.actualizador import (
+    REPOS_ECOSISTEMA,
+    ejecutar_actualizacion,
+    gestion_pilar,
+    sincronizar_integraciones,
+)
 from guarda_tokens.adaptadores import listar_adaptadores, obtener_adaptador
 from guarda_tokens.almacen_crudo import (
     ingestar_archivo,
@@ -24,6 +32,12 @@ from guarda_tokens.dependencias import (
     DEPENDENCIAS_EXTERNAS_OBLIGATORIAS,
     MODULOS_INTERNOS,
     verificar_dependencias,
+)
+from guarda_tokens.ecosistema import (
+    SCHEMA_ECOSISTEMA,
+    diagnosticar_ecosistema,
+    envolver_salida,
+    obtener_version_info,
 )
 from guarda_tokens.jobs import GestorJobs, formatear_prompt_retorno
 from guarda_tokens.json_reparador import reparar_json, validar_esquema
@@ -438,8 +452,123 @@ class TestGuardaTokens(unittest.TestCase):
         self.assertTrue(dep["ok"])
         self.assertEqual(dep["dependencias_obligatorias"], [])
         self.assertIn("gtm", dep["opcionales"])
+        self.assertIn("norma", dep["opcionales"])
+        self.assertIn("ecosistema", MODULOS_INTERNOS)
         self.assertEqual(len(sha256_texto("prueba")), 64)
         self.assertTrue(callable(abrir_sqlite_ro))
+
+    def test_ecosistema_contrato_unificado_y_doctor(self) -> None:
+        ok_env = envolver_salida({"ok": True, "valor": 1}, comando="deps")
+        self.assertEqual(ok_env["schema"], SCHEMA_ECOSISTEMA)
+        self.assertTrue(ok_env["ok"])
+        self.assertEqual(ok_env["command"], "deps")
+        self.assertEqual(ok_env["data"]["valor"], 1)
+
+        err_env = envolver_salida({"ok": False, "error": "fallo", "sugerencia": "revisar"}, comando="read")
+        self.assertEqual(err_env["schema"], SCHEMA_ECOSISTEMA)
+        self.assertFalse(err_env["ok"])
+        self.assertEqual(err_env["error"]["code"], "GT_ERROR")
+        self.assertEqual(err_env["error"]["message"], "fallo")
+
+        ver = obtener_version_info()
+        self.assertTrue(ver["ok"])
+        self.assertEqual(ver["schema"], SCHEMA_ECOSISTEMA)
+        self.assertIn("gtm", ver["ecosistema"])
+        self.assertIn("norma", ver["ecosistema"])
+
+        doc = diagnosticar_ecosistema()
+        self.assertEqual(doc["schema"], SCHEMA_ECOSISTEMA)
+        self.assertIn("gtm", doc["herramientas"])
+        self.assertIn("norma", doc["herramientas"])
+        self.assertIn("rutas", doc)
+
+        motor = MotorArbolHibrido()
+        self.assertIn("norma.run", motor.listar_nodos())
+        self.assertIn("eco.doctor", motor.listar_nodos())
+        bad_norma = motor.ejecutar("norma.run", {"args": "estado"})
+        self.assertFalse(bad_norma["ok"])
+        eco_res = motor.ejecutar("eco.doctor", {})
+        self.assertEqual(eco_res["schema"], SCHEMA_ECOSISTEMA)
+        self.assertIn("eco.update", motor.listar_nodos())
+
+    def test_actualizador_integraciones_y_pilares_faltantes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            home = Path(tmp) / "home"
+            tools_dir = Path(tmp) / "tools"
+
+            # Plantilla falsa para antigravity y opencode
+            p_ag = root / "recursos/integraciones/antigravity/AGENTS_RULE.md"
+            p_ag.parent.mkdir(parents=True)
+            p_ag.write_text("# Regla GT Antigravity\n", encoding="utf-8")
+
+            # Solo antigravity esta detectado en este home simulado
+            (home / ".gemini").mkdir(parents=True)
+
+            # 1. check_only no crea archivos
+            chk = sincronizar_integraciones(root, home=home, check_only=True)
+            ag_chk = next(x for x in chk if x["agente"] == "antigravity")
+            self.assertTrue(ag_chk["detectado"])
+            self.assertFalse(ag_chk["instalado"])
+            self.assertFalse(Path(ag_chk["destino"]).exists())
+
+            # 2. Primera sincronizacion instala la regla
+            s1 = sincronizar_integraciones(root, home=home, check_only=False)
+            ag_s1 = next(x for x in s1 if x["agente"] == "antigravity")
+            self.assertEqual(ag_s1["accion"], "actualizado")
+            self.assertTrue(Path(ag_s1["destino"]).is_file())
+            oc_s1 = next(x for x in s1 if x["agente"] == "opencode")
+            self.assertEqual(oc_s1["accion"], "omitido")
+
+            # 3. Segunda sincronizacion es idempotente
+            s2 = sincronizar_integraciones(root, home=home, check_only=False)
+            ag_s2 = next(x for x in s2 if x["agente"] == "antigravity")
+            self.assertEqual(ag_s2["accion"], "sin_cambios")
+
+            # 4. Pilar faltante en check_only vs install_missing (sin red real)
+            self.assertIn("gtm", REPOS_ECOSISTEMA)
+            self.assertIn("norma", REPOS_ECOSISTEMA)
+            llamadas: list[list[str]] = []
+
+            def _fake_run(args, *, cwd=None, timeout_s=60):
+                llamadas.append(list(args))
+                if "clone" in args:
+                    dest = Path(args[-1])
+                    (dest / ".git").mkdir(parents=True, exist_ok=True)
+                return 0, "ok", ""
+
+            with patch("guarda_tokens.actualizador.shutil.which", return_value=None):
+                p_chk = gestion_pilar("norma", tools_dir=tools_dir, check_only=True)
+                self.assertTrue(p_chk["ok"])
+                self.assertFalse(p_chk["instalada"])
+                self.assertEqual(p_chk["estado"], "no_instalada")
+
+                with patch("guarda_tokens.actualizador._run_cmd", side_effect=_fake_run):
+                    p_inst = gestion_pilar(
+                        "norma",
+                        tools_dir=tools_dir,
+                        check_only=False,
+                        install_missing=True,
+                    )
+                self.assertTrue(p_inst["ok"])
+                self.assertEqual(p_inst["accion"], "instalada_desde_github")
+                self.assertTrue(any("clone" in c for c in llamadas))
+                self.assertTrue(any("pip" in c for c in llamadas))
+
+            # 5. ejecutar_actualizacion en modo check sin pull (aislado sin red)
+            with patch("guarda_tokens.actualizador.shutil.which", return_value=None):
+                res = ejecutar_actualizacion(
+                    project_root=root,
+                    check_only=True,
+                    pull=False,
+                    update_integrations=True,
+                    home=home,
+                    tools_dir=Path(tmp) / "tools_clean",
+                )
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["modo"], "check")
+            self.assertIn("gtm", res["pilares"])
+            self.assertIn("norma", res["pilares"])
 
     def test_json_reparador_y_esquema(self) -> None:
         raw = "Claro, aqui tienes:\n```json\n// comentario\n{'a': True, 'b': None,}\n```"

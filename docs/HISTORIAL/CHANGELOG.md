@@ -1,5 +1,29 @@
 # Historial de Cambios (CHANGELOG) — Guarda Tokens
 
+## [1.2.0] — 2026-12-25
+
+### Autoactualizacion desde GitHub (`gt update`), instalacion de pilares faltantes e integracion automatica
+- Creado [`src/guarda_tokens/actualizador.py`](../../src/guarda_tokens/actualizador.py) con:
+  - Registro canonico `REPOS_ECOSISTEMA` (`gt`, `gtm`, `norma`, overrideables via `GT_REPO_*` y `GT_TOOLS_DIR`).
+  - `detectar_integraciones_locales()` y `sincronizar_integraciones()` (no destructivo e idempotente sobre `antigravity`, `opencode`, `codex` y `claude_code`, tolerante a `PermissionError`).
+  - `gestion_pilar()` para detectar, clonar desde GitHub e instalar en editable (`pip install -e`) pilares faltantes y comprobar/actualizar los ya clonados.
+  - `ejecutar_actualizacion()` alineado con `gtm update` (`--check`, `--no-pull`, `--no-integrations`, `--install-missing`, `--sync-ecosystem`, `--tools-dir`).
+- Conectado en [`src/guarda_tokens/cli.py`](../../src/guarda_tokens/cli.py) (`gt update`), [`src/guarda_tokens/arbol_motor.py`](../../src/guarda_tokens/arbol_motor.py) (`eco.update`), [`src/guarda_tokens/api.py`](../../src/guarda_tokens/api.py) (`POST /api/update`) y [`src/guarda_tokens/dependencias.py`](../../src/guarda_tokens/dependencias.py).
+- Sincronizada version `1.2.0` en [`pyproject.toml`](../../pyproject.toml) y [`src/guarda_tokens/__init__.py`](../../src/guarda_tokens/__init__.py).
+- Suite ampliada en [`tests/test_guarda_tokens.py`](../../tests/test_guarda_tokens.py) y [`tests/test_integracion_e2e.py`](../../tests/test_integracion_e2e.py): **19/19 pruebas OK** en `8.852s`.
+
+## [1.1.0] — 2026-12-25
+
+### Contrato unificado del ecosistema (`gt/v1`), `doctor` y delegacion `norma.run`
+- Creado [`src/guarda_tokens/ecosistema.py`](../../src/guarda_tokens/ecosistema.py) con `SCHEMA_ECOSISTEMA = "gt/v1"`, `envolver_salida()`, `obtener_version_info()` y `diagnosticar_ecosistema()`.
+- Declarado `norma` en [`src/guarda_tokens/dependencias.py`](../../src/guarda_tokens/dependencias.py) junto a `gtm` y `node`, y registrado el modulo interno `ecosistema`.
+- Refactorizado `_delegar_gtm` en `_delegar_cli` dentro de [`src/guarda_tokens/arbol_motor.py`](../../src/guarda_tokens/arbol_motor.py) con parseo automatico `json_data` para salidas JSON, y anadidos los nodos `norma.run` y `eco.doctor`.
+- Actualizado [`src/guarda_tokens/cli.py`](../../src/guarda_tokens/cli.py) con flags globales `-V`/`--version`, `--compact` y `--envelope` (opt-in, compatible hacia atras) y subcomandos `gt version` y `gt doctor`.
+- Anadido endpoint `GET /api/doctor` en [`src/guarda_tokens/api.py`](../../src/guarda_tokens/api.py).
+- Documentada la decision en [`docs/DECISIONES/ADR-002-contrato-unificado-ecosistema.md`](../DECISIONES/ADR-002-contrato-unificado-ecosistema.md) y enlazada en [`docs/DECISIONES/README.md`](../DECISIONES/README.md).
+- Sincronizada version `1.1.0` en [`pyproject.toml`](../../pyproject.toml) y [`src/guarda_tokens/__init__.py`](../../src/guarda_tokens/__init__.py).
+- Suite ampliada en [`tests/test_guarda_tokens.py`](../../tests/test_guarda_tokens.py) y [`tests/test_integracion_e2e.py`](../../tests/test_integracion_e2e.py): **18/18 pruebas OK** en `8.569s`.
+
 ## [1.0.2] — 2026-12-25
 
 ### Correccion de codificacion UTF-8 en consolas Windows (`cp1252`)

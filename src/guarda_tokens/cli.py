@@ -10,12 +10,19 @@ import json
 import sys
 from typing import Optional
 
+from guarda_tokens import __version__
+from guarda_tokens.actualizador import ejecutar_actualizacion
 from guarda_tokens.adaptadores import listar_adaptadores
 from guarda_tokens.api import iniciar_servidor_api
 from guarda_tokens.arbol_motor import MotorArbolHibrido, listar_arbol_compacto
 from guarda_tokens.auditor import generar_informe_compacto, indexar_transcripts
 from guarda_tokens.configuracion import API_HOST_DEFECTO, API_PORT_DEFECTO
 from guarda_tokens.dependencias import verificar_dependencias
+from guarda_tokens.ecosistema import (
+    diagnosticar_ecosistema,
+    envolver_salida,
+    obtener_version_info,
+)
 from guarda_tokens.jobs import GestorJobs
 from guarda_tokens.json_reparador import reparar_json
 from guarda_tokens.herramientas_ahorro import (
@@ -39,6 +46,17 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="gt",
         description="Guarda Tokens: auditor SQLite, CLI compacto y API JSON local para ahorrar tokens.",
+    )
+    parser.add_argument("-V", "--version", action="version", version=f"%(prog)s {__version__}")
+    parser.add_argument(
+        "--compact",
+        action="store_true",
+        help="Emite JSON compacto en 1 linea para maximo ahorro de tokens.",
+    )
+    parser.add_argument(
+        "--envelope",
+        action="store_true",
+        help="Envuelve la salida en el contrato unificado gt/v1 (compatible con gtm/v1).",
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
@@ -124,6 +142,39 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_inbox.add_argument("--clean", action="store_true")
 
     sub.add_parser("deps", help="Verifica el registro canonico de dependencias.")
+    sub.add_parser("version", help="Muestra version de gt y disponibilidad del ecosistema.")
+    sub.add_parser("doctor", help="Diagnostica salud local de gt y conexion con gtm, norma y node.")
+
+    p_upd = sub.add_parser(
+        "update",
+        help="Comprueba o actualiza gt desde GitHub, instala pilares faltantes e integra agentes.",
+    )
+    p_upd.add_argument(
+        "--check",
+        action="store_true",
+        help="Solo comprueba estado sin modificar repos, paquetes ni integraciones.",
+    )
+    p_upd.add_argument("--no-pull", action="store_true", help="Omite git pull sobre el repositorio de gt.")
+    p_upd.add_argument(
+        "--no-integrations",
+        action="store_true",
+        help="Omite la sincronizacion de reglas en agentes locales.",
+    )
+    p_upd.add_argument(
+        "--install-missing",
+        action="store_true",
+        help="Clona e instala desde GitHub los pilares faltantes (gtm, norma).",
+    )
+    p_upd.add_argument(
+        "--sync-ecosystem",
+        action="store_true",
+        help="Actualiza tambien pilares ya clonados en el directorio de herramientas.",
+    )
+    p_upd.add_argument(
+        "--tools-dir",
+        default=None,
+        help="Directorio base para clonar/buscar herramientas pilar (o GT_TOOLS_DIR).",
+    )
 
     args = parser.parse_args(argv)
     if args.cmd == "symbols":
@@ -174,14 +225,32 @@ def main(argv: Optional[list[str]] = None) -> int:
         res = GestorJobs().recoger_bandeja(conversation_id=args.conversation_id, limpiar=args.clean)
     elif args.cmd == "deps":
         res = verificar_dependencias()
+    elif args.cmd == "version":
+        res = obtener_version_info()
+    elif args.cmd == "doctor":
+        res = diagnosticar_ecosistema()
+    elif args.cmd == "update":
+        res = ejecutar_actualizacion(
+            check_only=args.check,
+            pull=not args.no_pull,
+            update_integrations=not args.no_integrations,
+            install_missing=args.install_missing,
+            sync_ecosystem=args.sync_ecosystem,
+            tools_dir=args.tools_dir,
+        )
     elif args.cmd == "serve":
         iniciar_servidor_api(host=args.host, port=args.port)
         return 0
     else:
         return 1
 
-    print(json.dumps(res, indent=2, ensure_ascii=False))
-    return 0 if res.get("ok", True) else 1
+    ok = bool(res.get("ok", True))
+    salida = envolver_salida(res, comando=args.cmd, version=__version__) if args.envelope else res
+    if args.compact:
+        print(json.dumps(salida, ensure_ascii=False, separators=(",", ":")))
+    else:
+        print(json.dumps(salida, indent=2, ensure_ascii=False))
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

@@ -21,6 +21,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from guarda_tokens.actualizador import ejecutar_actualizacion
 from guarda_tokens.auditor import generar_informe_compacto
 from guarda_tokens.configuracion import (
     DIR_EXCLUIR,
@@ -30,6 +31,7 @@ from guarda_tokens.configuracion import (
     sha256_archivo,
 )
 from guarda_tokens.dependencias import verificar_dependencias
+from guarda_tokens.ecosistema import diagnosticar_ecosistema
 from guarda_tokens.herramientas_ahorro import (
     buscar_json,
     consulta_sqlite_compacta,
@@ -83,14 +85,21 @@ def listar_arbol_compacto(
     }
 
 
-def _delegar_gtm(args: list[str], cwd: Optional[str] = None, timeout_s: int = JOB_TIMEOUT_S_DEFECTO) -> dict[str, Any]:
-    """Delega operaciones Git/GitHub en `gtm` sin duplicar logica ni tokens."""
-    ejecutable = shutil.which("gtm")
+def _delegar_cli(
+    nombre_bin: str,
+    args: list[str],
+    *,
+    cwd: Optional[str] = None,
+    timeout_s: int = JOB_TIMEOUT_S_DEFECTO,
+    sugerencia: Optional[str] = None,
+) -> dict[str, Any]:
+    """Delega operaciones en un CLI hermano del ecosistema sin duplicar logica."""
+    ejecutable = shutil.which(nombre_bin)
     if not ejecutable:
         return {
             "ok": False,
-            "error": "No se encontro 'gtm' (GitHub Token Manager) en PATH.",
-            "sugerencia": "Instala/habilita `gtm` para ejecutar nodos `git.*`.",
+            "error": f"No se encontro '{nombre_bin}' en PATH.",
+            "sugerencia": sugerencia or f"Instala/habilita `{nombre_bin}` para delegar esta operacion.",
         }
     try:
         proc = subprocess.run(
@@ -98,21 +107,40 @@ def _delegar_gtm(args: list[str], cwd: Optional[str] = None, timeout_s: int = JO
             cwd=cwd or None,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=max(1, int(timeout_s)),
         )
     except subprocess.TimeoutExpired:
-        return {"ok": False, "estado": "timeout", "error": f"gtm excedio {timeout_s}s"}
+        return {"ok": False, "estado": "timeout", "error": f"{nombre_bin} excedio {timeout_s}s"}
     except OSError as exc:
         return {"ok": False, "error": str(exc)}
 
     salida = (proc.stdout or "").strip()
     err = (proc.stderr or "").strip()
-    return {
+    res: dict[str, Any] = {
         "ok": proc.returncode == 0,
         "exit_code": proc.returncode,
         "salida": salida[:MAX_DETALLE_CHARS],
         "error": err[:MAX_DETALLE_CHARS] if proc.returncode != 0 else "",
     }
+    if salida.startswith("{") or salida.startswith("["):
+        try:
+            res["json_data"] = json.loads(salida)
+        except json.JSONDecodeError:
+            pass
+    return res
+
+
+def _delegar_gtm(args: list[str], cwd: Optional[str] = None, timeout_s: int = JOB_TIMEOUT_S_DEFECTO) -> dict[str, Any]:
+    """Delega operaciones Git/GitHub en `gtm` sin duplicar logica ni tokens."""
+    return _delegar_cli(
+        "gtm",
+        args,
+        cwd=cwd,
+        timeout_s=timeout_s,
+        sugerencia="Instala/habilita `gtm` para ejecutar nodos `git.*`.",
+    )
 
 
 class MotorArbolHibrido:
@@ -133,6 +161,9 @@ class MotorArbolHibrido:
             "log.summary": self._nodo_log_summary,
             "data.sql": self._nodo_data_sql,
             "git.gtm": self._nodo_git_gtm,
+            "norma.run": self._nodo_norma_run,
+            "eco.doctor": lambda _d: diagnosticar_ecosistema(),
+            "eco.update": self._nodo_eco_update,
             "audit.report": self._nodo_audit_report,
             "job.inbox": self._nodo_job_inbox,
             "deps.check": lambda _d: verificar_dependencias(),
@@ -265,6 +296,32 @@ class MotorArbolHibrido:
                 "sugerencia": 'Ejemplo: {"args": ["status"]}',
             }
         return _delegar_gtm(args, cwd=data.get("cwd"), timeout_s=int(data.get("timeout_s") or JOB_TIMEOUT_S_DEFECTO))
+
+    def _nodo_norma_run(self, data: dict[str, Any]) -> dict[str, Any]:
+        args = data.get("args")
+        if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+            return {
+                "ok": False,
+                "error": "El nodo norma.run requiere `args` como lista de strings.",
+                "sugerencia": 'Ejemplo: {"args": ["estado"]}',
+            }
+        return _delegar_cli(
+            "norma",
+            args,
+            cwd=data.get("cwd"),
+            timeout_s=int(data.get("timeout_s") or JOB_TIMEOUT_S_DEFECTO),
+            sugerencia="Instala/habilita `norma` para ejecutar nodos `norma.*`.",
+        )
+
+    def _nodo_eco_update(self, data: dict[str, Any]) -> dict[str, Any]:
+        return ejecutar_actualizacion(
+            check_only=bool(data.get("check_only", True)),
+            pull=bool(data.get("pull", True)),
+            update_integrations=bool(data.get("update_integrations", True)),
+            install_missing=bool(data.get("install_missing", False)),
+            sync_ecosystem=bool(data.get("sync_ecosystem", False)),
+            tools_dir=data.get("tools_dir"),
+        )
 
     def _nodo_audit_report(self, data: dict[str, Any]) -> dict[str, Any]:
         return generar_informe_compacto(data.get("db_path"), limite=int(data.get("limit") or 12))
