@@ -2,6 +2,12 @@
 
 ## [Sin publicar]
 
+### JSON compacto por defecto, `gt read --symbol` y aislamiento de tests
+- CLI [`src/guarda_tokens/cli.py`](../../src/guarda_tokens/cli.py): salida JSON compacta en 1 linea **por defecto** (se anade `--pretty` para lectura humana; `--compact` se mantiene por compatibilidad), ahorrando ~25-35 % de tokens de formato en cada llamada.
+- [`src/guarda_tokens/arbol_motor.py`](../../src/guarda_tokens/arbol_motor.py) (`fs.read`) y `gt read --symbol <nombre>`: leen una funcion/clase concreta en 1 sola llamada (evitando el doble turno `gt symbols` -> `gt read`).
+- Aislado `GT_STATS_ENABLED=0` en `tests/test_guarda_tokens.py` y `tests/test_integracion_e2e.py` para no contaminar la BD real de estadisticas.
+- Aclarado en `CONTRIBUTING.md` que no se exige CLA (solo DCO), evitando el falso positivo `cla: true` en `gtm status` / `gtm ship`.
+
 ### Regla instalada de Antigravity alineada con `gtm` y limpieza de restos pip
 - Alineada [`recursos/integraciones/antigravity/AGENTS_RULE.md`](../../recursos/integraciones/antigravity/AGENTS_RULE.md) con el formato compacto de `gtm` (`<!-- gt-version: 1.2.3 -->`, 3 puntos: uso clave + cero polling, herramientas opcionales, fallback en 1 linea), incluyendo `gt stats`.
 - Eliminadas carpetas huerfanas `~uarda_tokens` y `~uarda_tokens-1.2.3.dist-info` en `site-packages` tras un intento de reinstalacion con `gt.exe` bloqueado; confirmado `gt` instalado global **no-editable**.

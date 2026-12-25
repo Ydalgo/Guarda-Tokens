@@ -28,6 +28,7 @@ from guarda_tokens.jobs import GestorJobs
 def _env_cli() -> dict[str, str]:
     env = dict(os.environ)
     env["PYTHONPATH"] = str(SRC)
+    env["GT_STATS_ENABLED"] = "0"
     return env
 
 

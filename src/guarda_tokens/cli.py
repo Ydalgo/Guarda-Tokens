@@ -66,7 +66,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument(
         "--compact",
         action="store_true",
-        help="Emite JSON compacto en 1 linea para maximo ahorro de tokens.",
+        help="Emite JSON compacto en 1 linea (activo por defecto; se mantiene por compatibilidad).",
+    )
+    parser.add_argument(
+        "--pretty",
+        action="store_true",
+        help="Emite JSON indentado para lectura humana.",
     )
     parser.add_argument(
         "--envelope",
@@ -158,11 +163,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_node.add_argument("nodo")
     p_node.add_argument("payload", nargs="?", default="{}")
 
-    p_read = sub.add_parser("read", help="Lee un rango de archivo con soporte de cache ETag.")
+    p_read = sub.add_parser("read", help="Lee un rango o simbolo concreto de archivo con soporte de cache ETag.")
     p_read.add_argument("path")
     p_read.add_argument("--start", type=int, default=1)
     p_read.add_argument("--end", type=int, default=200)
     p_read.add_argument("--etag", default=None)
+    p_read.add_argument("--symbol", default=None, help="Lee solo el rango de esa clase/funcion en 1 llamada.")
 
     p_tree = sub.add_parser("tree", help="Arbol compacto de archivos omitiendo ruido.")
     p_tree.add_argument("dir", nargs="?", default=".")
@@ -343,7 +349,13 @@ def main(argv: Optional[list[str]] = None) -> int:
     elif args.cmd == "read":
         res = MotorArbolHibrido().ejecutar(
             "fs.read",
-            {"path": args.path, "start": args.start, "end": args.end, "etag": args.etag},
+            {
+                "path": args.path,
+                "start": args.start,
+                "end": args.end,
+                "etag": args.etag,
+                "symbol": args.symbol,
+            },
             origen="cli",
         )
     elif args.cmd == "tree":
@@ -404,10 +416,10 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     ok = bool(res.get("ok", True))
     salida = envolver_salida(res, comando=args.cmd, version=__version__) if args.envelope else res
-    if args.compact:
-        print(json.dumps(salida, ensure_ascii=False, separators=(",", ":")))
-    else:
+    if args.pretty and not args.compact:
         print(json.dumps(salida, indent=2, ensure_ascii=False))
+    else:
+        print(json.dumps(salida, ensure_ascii=False, separators=(",", ":")))
     return 0 if ok else 1
 
 

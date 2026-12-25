@@ -11,6 +11,8 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+# Aisla la BD real de estadisticas durante la ejecucion de la suite de pruebas.
+os.environ["GT_STATS_ENABLED"] = "0"
 
 from unittest.mock import patch
 
@@ -1278,6 +1280,42 @@ class TestGuardaTokens(unittest.TestCase):
             )
             self.assertTrue(conf_tarde["ok"])
             self.assertEqual(conf_tarde["tiempo_paralelo_confirmado_ms"], 0)
+
+    def test_fs_read_por_simbolo_y_cli_compacto_por_defecto(self) -> None:
+        import contextlib
+        import io
+        from guarda_tokens.cli import main as cli_main
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "ejemplo.py"
+            src.write_text(
+                "def primera():\n    return 1\n\ndef objetivo(x: int) -> int:\n    return x * 2\n",
+                encoding="utf-8",
+            )
+            motor = MotorArbolHibrido()
+            r_ok = motor.ejecutar("fs.read", {"path": str(src), "symbol": "objetivo"}, registrar_stats=False)
+            self.assertTrue(r_ok["ok"])
+            self.assertEqual(r_ok["simbolo"], "objetivo")
+            self.assertEqual(r_ok["rango"], [4, 5])
+            self.assertIn("return x * 2", r_ok["contenido"])
+
+            # Simbolo inexistente -> error accionable con disponibles
+            r_miss = motor.ejecutar("fs.read", {"path": str(src), "symbol": "no_existe"}, registrar_stats=False)
+            self.assertFalse(r_miss["ok"])
+            self.assertIn("objetivo", r_miss["disponibles"])
+
+            # CLI por defecto emite 1 sola linea compacta; --pretty indenta
+            buf_def = io.StringIO()
+            with contextlib.redirect_stdout(buf_def):
+                rc = cli_main(["read", str(src), "--symbol", "objetivo"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(len(buf_def.getvalue().strip().splitlines()), 1)
+
+            buf_pretty = io.StringIO()
+            with contextlib.redirect_stdout(buf_pretty):
+                rc_p = cli_main(["--pretty", "read", str(src), "--symbol", "objetivo"])
+            self.assertEqual(rc_p, 0)
+            self.assertGreater(len(buf_pretty.getvalue().strip().splitlines()), 1)
 
 
 if __name__ == "__main__":

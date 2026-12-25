@@ -279,7 +279,11 @@ class MotorArbolHibrido:
     # -- Hojas del arbol -----------------------------------------------------
 
     def _nodo_fs_read(self, data: dict[str, Any]) -> dict[str, Any]:
-        val = validar_esquema(data, requeridos=("path",), defaults={"start": 1, "end": 200, "etag": None})
+        val = validar_esquema(
+            data,
+            requeridos=("path",),
+            defaults={"start": 1, "end": 200, "etag": None, "symbol": None},
+        )
         if not val["ok"]:
             return val
         d = val["data"]
@@ -287,17 +291,43 @@ class MotorArbolHibrido:
         if not p.is_file():
             return {"ok": False, "error": f"No existe el archivo: {p}"}
 
+        sym_req = d.get("symbol")
+        start_req = int(d["start"])
+        end_req = int(d["end"])
+        if sym_req:
+            mapa = mapa_simbolos(p)
+            if not mapa.get("ok"):
+                return mapa
+            simbolos = mapa.get("simbolos") or []
+            elegido = next((s for s in simbolos if s.get("nombre") == str(sym_req)), None)
+            if elegido is None:
+                return {
+                    "ok": False,
+                    "error": f"Simbolo no encontrado: {sym_req!r}",
+                    "disponibles": [s.get("nombre") for s in simbolos[:20]],
+                }
+            start_req = int(elegido.get("inicio", 1))
+            end_req = int(elegido.get("fin", start_req + 60))
+
         etag_actual = sha256_archivo(p)[:16]
-        clave = f"{p.resolve()}:{int(d['start'])}:{int(d['end'])}"
+        clave = f"{p.resolve()}:{start_req}:{end_req}"
         etag_prev = d.get("etag") or self._cache_etag.get(clave)
         if etag_prev and etag_prev == etag_actual:
-            return {"ok": True, "sin_cambios": True, "etag": etag_actual, "path": str(p)}
+            resp_hit: dict[str, Any] = {
+                "ok": True,
+                "sin_cambios": True,
+                "etag": etag_actual,
+                "path": str(p),
+            }
+            if sym_req:
+                resp_hit["simbolo"] = str(sym_req)
+            return resp_hit
 
         lineas = p.read_text(encoding="utf-8", errors="replace").splitlines()
-        inicio = max(1, int(d["start"]))
-        fin = max(inicio, min(len(lineas), int(d["end"])))
+        inicio = max(1, start_req)
+        fin = max(inicio, min(len(lineas), end_req))
         self._cache_etag[clave] = etag_actual
-        return {
+        resp: dict[str, Any] = {
             "ok": True,
             "sin_cambios": False,
             "etag": etag_actual,
@@ -306,6 +336,9 @@ class MotorArbolHibrido:
             "total_lineas": len(lineas),
             "contenido": "\n".join(lineas[inicio - 1 : fin]),
         }
+        if sym_req:
+            resp["simbolo"] = str(sym_req)
+        return resp
 
     def _nodo_fs_tree(self, data: dict[str, Any]) -> dict[str, Any]:
         return listar_arbol_compacto(

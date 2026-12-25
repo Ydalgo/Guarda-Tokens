@@ -27,8 +27,7 @@ Antes de contribuir, comprueba el requisito del repositorio:
 "<ruta-gtm>/lanzador.cmd" git contrib-check
 ```
 
-Si detecta CLA en lugar de DCO, solo la persona fisica puede firmar el CLA;
-un agente nunca firma un CLA en nombre de nadie.
+No se exige CLA en este repositorio (solo firma DCO con `git commit -s`).
 
 ## Verificacion antes de enviar
 
