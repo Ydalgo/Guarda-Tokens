@@ -1,5 +1,11 @@
 # Historial de Cambios (CHANGELOG) — Guarda Tokens
 
+## [1.0.2] — 2026-12-25
+
+### Correccion de codificacion UTF-8 en consolas Windows (`cp1252`)
+- Configurado `reconfigure(encoding="utf-8", errors="replace")` en `sys.stdout` y `sys.stderr` al inicio de [`src/guarda_tokens/cli.py`](../../src/guarda_tokens/cli.py) para evitar `UnicodeEncodeError` al leer archivos con emojis (p. ej. `✅`) sin necesitar `PYTHONUTF8=1`.
+- Anadida prueba E2E `test_cli_read_utf8_con_emoji_en_cp1252` en [`tests/test_integracion_e2e.py`](../../tests/test_integracion_e2e.py): **17/17 pruebas OK** en `5.933s`.
+
 ## [1.0.1] — 2026-12-25
 
 ### Integraciones multi-agente y bateria E2E

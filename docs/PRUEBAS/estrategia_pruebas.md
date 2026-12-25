@@ -30,7 +30,8 @@ python -m unittest discover -s tests -p "test_*.py" -v
 14. `test_api_health` — Respuesta `/api/health` del servidor `ThreadingHTTPServer`.
 15. `test_cli_comandos_principales` (E2E) — Ejecucion real de `gt deps`, `tree`, `read` (ETag), `format-json` y `node`.
 16. `test_api_http_nodos_etag_json_reparado_y_jobs` (E2E) — Flujo HTTP real sobre `/api/nodes`, `/api/node`, `/api/telemetry`, `/api/format-json`, `/api/job` y `/api/jobs/inbox`.
+17. `test_cli_read_utf8_con_emoji_en_cp1252` (E2E) — Verifica `gt read` con emojis (`✅`, `🚀`) bajo `PYTHONUTF8=0` y `PYTHONIOENCODING=cp1252`.
 
 ## Ultimo resultado verificado (2026-12-25)
 - `py_compile` en todos los modulos de `src/guarda_tokens/`: **OK**.
-- Suite `unittest` (unitarias + E2E): **16/16 pruebas OK** en `5.971s`.
+- Suite `unittest` (unitarias + E2E): **17/17 pruebas OK** en `5.933s`.

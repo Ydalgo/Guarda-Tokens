@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from typing import Optional
 
 from guarda_tokens.adaptadores import listar_adaptadores
@@ -27,6 +28,14 @@ from guarda_tokens.herramientas_ahorro import (
 
 
 def main(argv: Optional[list[str]] = None) -> int:
+    # Evita UnicodeEncodeError en consolas Windows cp1252 (p. ej. emojis en archivos leidos).
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
     parser = argparse.ArgumentParser(
         prog="gt",
         description="Guarda Tokens: auditor SQLite, CLI compacto y API JSON local para ahorrar tokens.",

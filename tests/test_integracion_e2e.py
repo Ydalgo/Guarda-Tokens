@@ -87,6 +87,24 @@ class TestIntegracionE2E(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertEqual([s["nombre"] for s in sym["simbolos"]], ["alpha", "beta"])
 
+    def test_cli_read_utf8_con_emoji_en_cp1252(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / "emoji.md"
+            f.write_text("Estado: ✅ Operativo — 🚀\n", encoding="utf-8")
+            env = _env_cli()
+            env["PYTHONUTF8"] = "0"
+            env["PYTHONIOENCODING"] = "cp1252"
+            proc = subprocess.run(
+                [sys.executable, "-m", "guarda_tokens.cli", "read", str(f), "--start", "1", "--end", "5"],
+                capture_output=True,
+                env=env,
+                timeout=15,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr.decode("utf-8", errors="replace"))
+            data = json.loads(proc.stdout.decode("utf-8"))
+            self.assertTrue(data["ok"])
+            self.assertIn("✅", data["contenido"])
+
     def test_api_http_nodos_etag_json_reparado_y_jobs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
