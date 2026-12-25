@@ -1170,6 +1170,61 @@ class TestGuardaTokens(unittest.TestCase):
                     self.assertEqual(r4["accion"], "desactivado")
                     self.assertFalse(calls)
 
+    def test_paralelismo_jobs_sync_y_async_en_estadisticas(self) -> None:
+        import time
+        from unittest.mock import patch
+        from guarda_tokens.estadisticas import (
+            reiniciar_estadisticas,
+            resumen_estadisticas,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stats_db = root / "stats.db"
+            with patch.dict(
+                os.environ,
+                {"GT_STATS_DB": str(stats_db), "GT_STATS_ENABLED": "1"},
+                clear=False,
+            ):
+                gestor = GestorJobs(dir_jobs=root / "jobs")
+
+                # 1. Job rapido (sync): tiempo_paralelo_ms == 0
+                r_sync = gestor.ejecutar_o_encolar(
+                    lambda: {"ok": True, "resumen": "rapido"},
+                    nodo="deps.check",
+                    sync_wait_ms=1000,
+                    timeout_s=5,
+                )
+                self.assertEqual(r_sync["http_status"], 200)
+
+                # 2. Job lento (async_202): espera ~30ms y corre ~180ms -> paralelo > 0
+                avisos = []
+                r_async = gestor.ejecutar_o_encolar(
+                    lambda: (time.sleep(0.18) or {"ok": True, "resumen": "bg_ok"}),
+                    nodo="audit.report",
+                    sync_wait_ms=30,
+                    timeout_s=5,
+                    on_finish=avisos.append,
+                )
+                self.assertEqual(r_async["http_status"], 202)
+                for _ in range(50):
+                    if avisos:
+                        break
+                    time.sleep(0.02)
+                self.assertTrue(avisos)
+
+                res = resumen_estadisticas(stats_db)
+                par = res["paralelismo"]
+                self.assertEqual(par["jobs_total"], 2)
+                self.assertEqual(par["jobs_sync"], 1)
+                self.assertEqual(par["jobs_async"], 1)
+                self.assertGreater(par["tiempo_paralelo_ms"], 0)
+                self.assertGreaterEqual(par["tiempo_total_bg_ms"], par["tiempo_paralelo_ms"])
+
+                rst = reiniciar_estadisticas(stats_db)
+                self.assertEqual(rst["eliminados_paralelismo"], 2)
+                self.assertEqual(resumen_estadisticas(stats_db)["paralelismo"]["jobs_total"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

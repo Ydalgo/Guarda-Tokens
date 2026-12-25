@@ -51,6 +51,20 @@ CREATE TABLE IF NOT EXISTS eventos_ahorro (
 CREATE INDEX IF NOT EXISTS idx_eventos_ahorro_ts ON eventos_ahorro(timestamp);
 CREATE INDEX IF NOT EXISTS idx_eventos_ahorro_op ON eventos_ahorro(operacion);
 CREATE INDEX IF NOT EXISTS idx_eventos_ahorro_origen ON eventos_ahorro(origen);
+
+CREATE TABLE IF NOT EXISTS eventos_paralelismo (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    timestamp TEXT NOT NULL,
+    job_id TEXT NOT NULL,
+    nodo TEXT NOT NULL,
+    modo TEXT NOT NULL,
+    estado TEXT NOT NULL,
+    duracion_ms INTEGER NOT NULL DEFAULT 0,
+    espera_agente_ms INTEGER NOT NULL DEFAULT 0,
+    tiempo_paralelo_ms INTEGER NOT NULL DEFAULT 0,
+    proyecto TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_eventos_paralelismo_ts ON eventos_paralelismo(timestamp);
 """
 
 
@@ -255,6 +269,66 @@ def registrar_evento_ahorro(
                 pass
 
 
+def registrar_evento_paralelismo(
+    job_id: str,
+    nodo: str,
+    *,
+    modo: str,
+    estado: str,
+    duracion_ms: int,
+    sync_wait_ms: int,
+    proyecto: Optional[str] = None,
+    ruta_db: Optional[str | Path] = None,
+) -> bool:
+    """Registra en SQLite el tiempo que el agente pudo trabajar en paralelo (`async_202`)."""
+    if not estadisticas_habilitadas() and ruta_db is None:
+        return False
+
+    dur = max(0, int(duracion_ms))
+    if modo == "async_202":
+        espera = min(dur, max(0, int(sync_wait_ms)))
+        paralelo = max(0, dur - espera)
+    else:
+        modo = "sync"
+        espera = dur
+        paralelo = 0
+
+    proy = str(proyecto if proyecto is not None else Path.cwd().name)[:80]
+    destino = resolver_ruta_db_estadisticas(ruta_db)
+    conn: Optional[sqlite3.Connection] = None
+    try:
+        conn = _conectar_rw(destino)
+        conn.execute(
+            """
+            INSERT INTO eventos_paralelismo (
+                timestamp, job_id, nodo, modo, estado,
+                duracion_ms, espera_agente_ms, tiempo_paralelo_ms, proyecto
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+            """,
+            (
+                ahora_utc_iso(),
+                str(job_id or "")[:32],
+                str(nodo or "desconocido")[:48],
+                modo,
+                str(estado or "desconocido")[:24],
+                dur,
+                espera,
+                paralelo,
+                proy,
+            ),
+        )
+        conn.commit()
+        return True
+    except Exception:
+        return False
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
 def resumen_estadisticas(
     ruta_db: Optional[str | Path] = None,
     *,
@@ -291,6 +365,14 @@ def resumen_estadisticas(
             "por_operacion": [],
             "por_origen": [],
             "por_dia": [],
+            "paralelismo": {
+                "jobs_total": 0,
+                "jobs_sync": 0,
+                "jobs_async": 0,
+                "tiempo_total_bg_ms": 0,
+                "tiempo_espera_ms": 0,
+                "tiempo_paralelo_ms": 0,
+            },
             "recientes": [],
         }
 
@@ -424,6 +506,52 @@ def resumen_estadisticas(
                 }
                 for r in rec_rows
             ]
+
+        paralelismo = {
+            "jobs_total": 0,
+            "jobs_sync": 0,
+            "jobs_async": 0,
+            "tiempo_total_bg_ms": 0,
+            "tiempo_espera_ms": 0,
+            "tiempo_paralelo_ms": 0,
+        }
+        tiene_par = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='eventos_paralelismo';"
+        ).fetchone()
+        if tiene_par:
+            conds_p: list[str] = []
+            params_p: list[Any] = []
+            if dias is not None and int(dias) > 0:
+                corte_p = (datetime.now(timezone.utc) - timedelta(days=int(dias))).isoformat()
+                conds_p.append("timestamp >= ?")
+                params_p.append(corte_p)
+            if operacion:
+                conds_p.append("nodo = ?")
+                params_p.append(str(operacion))
+            where_p = f"WHERE {' AND '.join(conds_p)}" if conds_p else ""
+            row_p = conn.execute(
+                f"""
+                SELECT
+                    COUNT(*),
+                    COALESCE(SUM(CASE WHEN modo = 'sync' THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN modo = 'async_202' THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(duracion_ms), 0),
+                    COALESCE(SUM(espera_agente_ms), 0),
+                    COALESCE(SUM(tiempo_paralelo_ms), 0)
+                FROM eventos_paralelismo
+                {where_p};
+                """,
+                params_p,
+            ).fetchone()
+            if row_p:
+                paralelismo = {
+                    "jobs_total": int(row_p[0] or 0),
+                    "jobs_sync": int(row_p[1] or 0),
+                    "jobs_async": int(row_p[2] or 0),
+                    "tiempo_total_bg_ms": int(row_p[3] or 0),
+                    "tiempo_espera_ms": int(row_p[4] or 0),
+                    "tiempo_paralelo_ms": int(row_p[5] or 0),
+                }
     finally:
         conn.close()
 
@@ -494,6 +622,7 @@ def resumen_estadisticas(
             }
             for r in por_dia_rows
         ],
+        "paralelismo": paralelismo,
         "recientes": recientes,
     }
 
@@ -506,7 +635,13 @@ def reiniciar_estadisticas(ruta_db: Optional[str | Path] = None) -> dict[str, An
     conn = _conectar_rw(db_path)
     try:
         cur = conn.execute("DELETE FROM eventos_ahorro;")
+        cur_p = conn.execute("DELETE FROM eventos_paralelismo;")
         conn.commit()
-        return {"ok": True, "db_path": str(db_path), "eliminados": int(cur.rowcount or 0)}
+        return {
+            "ok": True,
+            "db_path": str(db_path),
+            "eliminados": int(cur.rowcount or 0),
+            "eliminados_paralelismo": int(cur_p.rowcount or 0),
+        }
     finally:
         conn.close()

@@ -2,6 +2,12 @@
 
 ## [Sin publicar]
 
+### Medicion de tiempo en paralelo (`eventos_paralelismo`) en `gt stats`
+- Anadida tabla `eventos_paralelismo` y funcion `registrar_evento_paralelismo()` en [`src/guarda_tokens/estadisticas.py`](../../src/guarda_tokens/estadisticas.py) (en la misma BD `estadisticas_ahorro.db`, sin romper esquemas previos).
+- Conectado en [`src/guarda_tokens/jobs.py`](../../src/guarda_tokens/jobs.py) para registrar cada job `sync` y `async_202`, midiendo `duracion_ms`, `espera_agente_ms` y `tiempo_paralelo_ms = max(0, duracion_ms - sync_wait_ms)`.
+- Expuesto el bloque `paralelismo` en `resumen_estadisticas()` (`gt stats` y `GET /api/stats`) y limpieza conjunta en `reiniciar_estadisticas()`.
+- Anadida prueba `test_paralelismo_jobs_sync_y_async_en_estadisticas` en [`tests/test_guarda_tokens.py`](../../tests/test_guarda_tokens.py).
+
 ### Instalacion global no-editable, puntero `GT_PROJECT_ROOT` y datos separados
 - Anadidas utilidades de rutas de usuario (`dir_datos_usuario()`, `dir_config_usuario()`, `leer_config_usuario()`, `guardar_config_usuario()`, `obtener_project_root()`) en [`src/guarda_tokens/configuracion.py`](../../src/guarda_tokens/configuracion.py) siguiendo el mismo patron de `gtm`: codigo en `site-packages` (no-editable) y datos en `%LOCALAPPDATA%\guarda-tokens` (Windows) / `~/.local/share/guarda-tokens` (Linux/macOS), overrideables con `GT_USER_DATA_DIR`, `GT_CONFIG_DIR`, `GT_PROJECT_ROOT` y `GT_STATS_DB`.
 - Actualizado [`src/guarda_tokens/actualizador.py`](../../src/guarda_tokens/actualizador.py): `detectar_raiz_proyecto()` usa el puntero persistente (`GT_PROJECT_ROOT` -> `config.json` -> fallback) y `ejecutar_actualizacion()` persiste `project_root` y reinstala automaticamente el wheel global **no-editable** (`pip install . --no-build-isolation --no-deps`) tras actualizar.

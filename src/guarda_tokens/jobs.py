@@ -30,6 +30,7 @@ from guarda_tokens.configuracion import (
     SYNC_WAIT_MS_DEFECTO,
     ahora_utc_iso,
 )
+from guarda_tokens.estadisticas import registrar_evento_paralelismo
 
 
 def _nuevo_job_id() -> str:
@@ -168,6 +169,14 @@ class GestorJobs:
         espera_s = max(0.0, float(sync_wait_ms) / 1000.0)
         if listo.wait(timeout=espera_s):
             sobre = resultado_holder["sobre"]
+            registrar_evento_paralelismo(
+                job_id,
+                nodo,
+                modo="sync",
+                estado=str(sobre["estado"]),
+                duracion_ms=int(sobre["duracion_ms"]),
+                sync_wait_ms=int(sync_wait_ms),
+            )
             return {
                 "http_status": 200,
                 "ok": sobre["estado"] == "ok",
@@ -189,6 +198,14 @@ class GestorJobs:
                 )
             else:
                 sobre = resultado_holder["sobre"]
+            registrar_evento_paralelismo(
+                job_id,
+                nodo,
+                modo="async_202",
+                estado=str(sobre["estado"]),
+                duracion_ms=int(sobre["duracion_ms"]),
+                sync_wait_ms=int(sync_wait_ms),
+            )
             self._guardar(self._ruta_bandeja(job_id), sobre)
             if on_finish is not None:
                 try:
