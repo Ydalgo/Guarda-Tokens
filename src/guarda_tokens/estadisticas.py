@@ -71,6 +71,12 @@ CREATE TABLE IF NOT EXISTS eventos_paralelismo (
     fuente_sello TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_eventos_paralelismo_ts ON eventos_paralelismo(timestamp);
+
+CREATE TABLE IF NOT EXISTS cache_etag_lecturas (
+    clave_hash TEXT PRIMARY KEY,
+    etag TEXT NOT NULL,
+    actualizado_utc TEXT NOT NULL
+);
 """
 
 _COLS_PARALELISMO_EXTRA: tuple[tuple[str, str], ...] = (
@@ -443,6 +449,127 @@ def confirmar_sello_paralelismo(
                 conn.close()
             except Exception:
                 pass
+
+
+def leer_etag_cache(clave: str, ruta_db: Optional[str | Path] = None) -> Optional[str]:
+    """Lee el ETag persistente para una clave `ruta:inicio:fin` (sin guardar contenido ni ruta)."""
+    if not estadisticas_habilitadas() and ruta_db is None:
+        return None
+    db_path = resolver_ruta_db_estadisticas(ruta_db)
+    if not db_path.is_file():
+        return None
+    clave_h = sha256_texto(str(clave))[:24]
+    conn: Optional[sqlite3.Connection] = None
+    try:
+        conn = _conectar_ro(db_path)
+        tiene = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='cache_etag_lecturas';"
+        ).fetchone()
+        if not tiene:
+            return None
+        row = conn.execute(
+            "SELECT etag FROM cache_etag_lecturas WHERE clave_hash = ?;",
+            (clave_h,),
+        ).fetchone()
+        return str(row[0]) if row and row[0] else None
+    except Exception:
+        return None
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def guardar_etag_cache(clave: str, etag: str, ruta_db: Optional[str | Path] = None) -> bool:
+    """Guarda el ETag persistente para una clave `ruta:inicio:fin` (privado: solo hash)."""
+    if not estadisticas_habilitadas() and ruta_db is None:
+        return False
+    if not etag:
+        return False
+    destino = resolver_ruta_db_estadisticas(ruta_db)
+    clave_h = sha256_texto(str(clave))[:24]
+    conn: Optional[sqlite3.Connection] = None
+    try:
+        conn = _conectar_rw(destino)
+        conn.execute(
+            """
+            INSERT INTO cache_etag_lecturas (clave_hash, etag, actualizado_utc)
+            VALUES (?, ?, ?)
+            ON CONFLICT(clave_hash) DO UPDATE SET etag = excluded.etag, actualizado_utc = excluded.actualizado_utc;
+            """,
+            (clave_h, str(etag)[:32], ahora_utc_iso()),
+        )
+        conn.commit()
+        return True
+    except Exception:
+        return False
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def cruzar_turnos_con_paralelismo(
+    timestamps_usuario: list[str],
+    *,
+    ruta_db: Optional[str | Path] = None,
+) -> int:
+    """Confirma offline (coste 0 tokens) jobs `async_202` si hubo mensaje de usuario antes de `fin_bg_utc`."""
+    if not timestamps_usuario:
+        return 0
+    if not estadisticas_habilitadas() and ruta_db is None:
+        return 0
+    destino = resolver_ruta_db_estadisticas(ruta_db)
+    if not destino.is_file():
+        return 0
+
+    dts_usuario = sorted(dt for ts in timestamps_usuario if (dt := _parsear_iso_utc(ts)) is not None)
+    if not dts_usuario:
+        return 0
+
+    conn: Optional[sqlite3.Connection] = None
+    confirmados = 0
+    try:
+        conn = _conectar_rw(destino)
+        pendientes = conn.execute(
+            """
+            SELECT job_id, retorno_202_utc, fin_bg_utc
+            FROM eventos_paralelismo
+            WHERE modo = 'async_202'
+              AND fuente_sello = ''
+              AND retorno_202_utc != ''
+              AND fin_bg_utc != '';
+            """
+        ).fetchall()
+    except Exception:
+        return 0
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    for job_id, ret_str, fin_str in pendientes:
+        dt_ret = _parsear_iso_utc(str(ret_str))
+        dt_fin = _parsear_iso_utc(str(fin_str))
+        if dt_ret is None or dt_fin is None or dt_fin <= dt_ret:
+            continue
+        dt_match = next((dt for dt in dts_usuario if dt_ret < dt < dt_fin), None)
+        if dt_match is not None:
+            res = confirmar_sello_paralelismo(
+                str(job_id),
+                dt_match.isoformat(),
+                fuente="audit_mensaje_usuario",
+                ruta_db=destino,
+            )
+            if res.get("ok") and int(res.get("tiempo_paralelo_confirmado_ms") or 0) > 0:
+                confirmados += 1
+    return confirmados
 
 
 def resumen_estadisticas(

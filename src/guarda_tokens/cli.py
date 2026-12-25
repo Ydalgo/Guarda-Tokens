@@ -169,6 +169,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_read.add_argument("--end", type=int, default=200)
     p_read.add_argument("--etag", default=None)
     p_read.add_argument("--symbol", default=None, help="Lee solo el rango de esa clase/funcion en 1 llamada.")
+    p_read.add_argument("--fresh", action="store_true", help="Ignora la cache ETag persistente y devuelve el contenido.")
 
     p_tree = sub.add_parser("tree", help="Arbol compacto de archivos omitiendo ruido.")
     p_tree.add_argument("dir", nargs="?", default=".")
@@ -355,6 +356,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 "end": args.end,
                 "etag": args.etag,
                 "symbol": args.symbol,
+                "fresh": args.fresh,
             },
             origen="cli",
         )

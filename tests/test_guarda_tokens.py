@@ -1317,6 +1317,68 @@ class TestGuardaTokens(unittest.TestCase):
             self.assertEqual(rc_p, 0)
             self.assertGreater(len(buf_pretty.getvalue().strip().splitlines()), 1)
 
+    def test_cache_etag_persistente_y_cruce_offline_audit(self) -> None:
+        from guarda_tokens.estadisticas import (
+            cruzar_turnos_con_paralelismo,
+            registrar_evento_paralelismo,
+            resumen_estadisticas,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stats_db = root / "stats.db"
+            src = root / "mod.py"
+            src.write_text("a = 1\nb = 2\nc = 3\n", encoding="utf-8")
+
+            with patch.dict(
+                os.environ,
+                {"GT_STATS_DB": str(stats_db), "GT_STATS_ENABLED": "1"},
+                clear=False,
+            ):
+                # 1. Primera instancia de MotorArbolHibrido lee y guarda ETag persistente
+                r1 = MotorArbolHibrido().ejecutar("fs.read", {"path": str(src), "start": 1, "end": 3})
+                self.assertTrue(r1["ok"])
+                self.assertFalse(r1["sin_cambios"])
+
+                # 2. Segunda instancia NUEVA (simula nueva llamada CLI) sin pasar --etag -> hit!
+                r2 = MotorArbolHibrido().ejecutar("fs.read", {"path": str(src), "start": 1, "end": 3})
+                self.assertTrue(r2["ok"])
+                self.assertTrue(r2["sin_cambios"])
+
+                # 3. fresh=True fuerza lectura completa aunque no haya cambiado
+                r3 = MotorArbolHibrido().ejecutar(
+                    "fs.read", {"path": str(src), "start": 1, "end": 3, "fresh": True}
+                )
+                self.assertTrue(r3["ok"])
+                self.assertFalse(r3["sin_cambios"])
+                self.assertIn("b = 2", r3["contenido"])
+
+                # 4. Cruce offline gt audit -> confirma tiempo_paralelo_confirmado_ms (0 tokens)
+                registrar_evento_paralelismo(
+                    "j-audit1",
+                    "test.verify",
+                    modo="async_202",
+                    estado="ok",
+                    duracion_ms=20000,
+                    sync_wait_ms=50,
+                    inicio_utc="2026-12-25T10:00:00+00:00",
+                    retorno_202_utc="2026-12-25T10:00:00.050+00:00",
+                    fin_bg_utc="2026-12-25T10:00:20.050+00:00",
+                    ruta_db=stats_db,
+                )
+                n_conf = cruzar_turnos_con_paralelismo(
+                    [
+                        "2026-12-25T09:59:00+00:00",  # antes del job (ignorar)
+                        "2026-12-25T10:00:05.050+00:00",  # durante el job -> 15000ms!
+                        "2026-12-25T10:00:12.000+00:00",  # segundo mensaje (toma el primero)
+                    ],
+                    ruta_db=stats_db,
+                )
+                self.assertEqual(n_conf, 1)
+                par = resumen_estadisticas(stats_db)["paralelismo"]
+                self.assertEqual(par["jobs_confirmados"], 1)
+                self.assertEqual(par["tiempo_paralelo_confirmado_ms"], 15000)
+
 
 if __name__ == "__main__":
     unittest.main()

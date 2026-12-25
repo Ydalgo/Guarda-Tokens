@@ -2,6 +2,12 @@
 
 ## [Sin publicar]
 
+### Cache ETag persistente en CLI y cruce offline `gt audit` -> paralelismo
+- Anadida tabla `cache_etag_lecturas` (`clave_hash` SHA-256 -> `etag`, sin rutas ni contenidos) y helpers `leer_etag_cache()` / `guardar_etag_cache()` en [`src/guarda_tokens/estadisticas.py`](../../src/guarda_tokens/estadisticas.py).
+- Conectada en [`src/guarda_tokens/arbol_motor.py`](../../src/guarda_tokens/arbol_motor.py) (`fs.read`) con opcion `--fresh` en [`src/guarda_tokens/cli.py`](../../src/guarda_tokens/cli.py) para obtener `sin_cambios: true` entre llamadas CLI incluso sin pasar `--etag`.
+- Anadido `cruzar_turnos_con_paralelismo()` en [`src/guarda_tokens/estadisticas.py`](../../src/guarda_tokens/estadisticas.py) y conectado al final de `indexar_transcripts()` en [`src/guarda_tokens/auditor.py`](../../src/guarda_tokens/auditor.py) para confirmar `tiempo_paralelo_confirmado_ms` (coste 0 tokens) cuando hubo un mensaje de usuario durante un job `async_202`.
+- Anadida prueba `test_cache_etag_persistente_y_cruce_offline_audit` en [`tests/test_guarda_tokens.py`](../../tests/test_guarda_tokens.py).
+
 ### JSON compacto por defecto, `gt read --symbol` y aislamiento de tests
 - CLI [`src/guarda_tokens/cli.py`](../../src/guarda_tokens/cli.py): salida JSON compacta en 1 linea **por defecto** (se anade `--pretty` para lectura humana; `--compact` se mantiene por compatibilidad), ahorrando ~25-35 % de tokens de formato en cada llamada.
 - [`src/guarda_tokens/arbol_motor.py`](../../src/guarda_tokens/arbol_motor.py) (`fs.read`) y `gt read --symbol <nombre>`: leen una funcion/clase concreta en 1 sola llamada (evitando el doble turno `gt symbols` -> `gt read`).

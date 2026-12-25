@@ -29,6 +29,7 @@ from guarda_tokens.configuracion import (
     abrir_sqlite_ro,
     sha256_texto,
 )
+from guarda_tokens.estadisticas import cruzar_turnos_con_paralelismo
 
 _ETIQUETAS_OBJETIVO_SEGURAS = {
     "discover",
@@ -432,7 +433,14 @@ def indexar_transcripts(
             ),
         )
     conn.commit()
+    ts_usuario = [
+        str(r[0])
+        for r in conn.execute(
+            "SELECT timestamp FROM turnos_prompt WHERE tipo_origen='usuario' AND timestamp IS NOT NULL AND timestamp != '';"
+        ).fetchall()
+    ]
     conn.close()
+    paralelismo_confirmados = cruzar_turnos_con_paralelismo(ts_usuario)
     return {
         "ok": True,
         "ruta_db": str(db_path),
@@ -445,6 +453,7 @@ def indexar_transcripts(
         "input_tokens_real": total_in,
         "output_tokens_real": total_out,
         "cache_read_tokens_real": total_cache,
+        "paralelismo_confirmados": paralelismo_confirmados,
     }
 
 

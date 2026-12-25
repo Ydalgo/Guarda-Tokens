@@ -36,6 +36,8 @@ from guarda_tokens.ecosistema import diagnosticar_ecosistema
 from guarda_tokens.estadisticas import (
     bytes_json_salida,
     estimar_baseline_archivo,
+    guardar_etag_cache,
+    leer_etag_cache,
     registrar_evento_ahorro,
 )
 from guarda_tokens.herramientas_ahorro import (
@@ -282,7 +284,7 @@ class MotorArbolHibrido:
         val = validar_esquema(
             data,
             requeridos=("path",),
-            defaults={"start": 1, "end": 200, "etag": None, "symbol": None},
+            defaults={"start": 1, "end": 200, "etag": None, "symbol": None, "fresh": False},
         )
         if not val["ok"]:
             return val
@@ -311,7 +313,8 @@ class MotorArbolHibrido:
 
         etag_actual = sha256_archivo(p)[:16]
         clave = f"{p.resolve()}:{start_req}:{end_req}"
-        etag_prev = d.get("etag") or self._cache_etag.get(clave)
+        fresh = bool(d.get("fresh"))
+        etag_prev = None if fresh else (d.get("etag") or self._cache_etag.get(clave) or leer_etag_cache(clave))
         if etag_prev and etag_prev == etag_actual:
             resp_hit: dict[str, Any] = {
                 "ok": True,
@@ -327,6 +330,7 @@ class MotorArbolHibrido:
         inicio = max(1, start_req)
         fin = max(inicio, min(len(lineas), end_req))
         self._cache_etag[clave] = etag_actual
+        guardar_etag_cache(clave, etag_actual)
         resp: dict[str, Any] = {
             "ok": True,
             "sin_cambios": False,
