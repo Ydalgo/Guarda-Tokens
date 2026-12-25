@@ -6,6 +6,9 @@
     "cli": "gt",
     "api_url": "http://127.0.0.1:8787",
     "privacy_strict": true,
+    "strict_mode": true,
+    "fallback_only_on_failure": true,
+    "norma_delegate": "norma",
     "git_delegate": "gtm"
   }
 }

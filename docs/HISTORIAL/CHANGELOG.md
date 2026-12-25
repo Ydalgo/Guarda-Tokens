@@ -1,5 +1,24 @@
 # Historial de Cambios (CHANGELOG) — Guarda Tokens
 
+## [1.2.3] — 2026-12-25
+
+### Autoactualizacion automatica de integraciones al detectar actualizaciones
+- Actualizado [`src/guarda_tokens/actualizador.py`](../../src/guarda_tokens/actualizador.py):
+  - Anadido `_leer_version_en_disco()` para leer `__version__` desde `src/guarda_tokens/__init__.py` en disco tras un `git pull` (evitando escribir una version vieja en memoria).
+  - Anadido `auto_sincronizar_integraciones_si_desactualizadas()` (local, sin red, idempotente, seguro ante `PermissionError` en sandbox y desactivable con `GT_NO_AUTO_INTEGRATIONS=1`).
+  - Re-sincronizacion en subproceso dentro de `ejecutar_actualizacion()` cuando `git pull` descarga cambios reales, mas campo `integraciones_actualizadas`.
+- Conectado en [`src/guarda_tokens/ecosistema.py`](../../src/guarda_tokens/ecosistema.py) (`gt doctor` autoactualiza y reporta `integraciones` / `integraciones_actualizadas`) y [`src/guarda_tokens/cli.py`](../../src/guarda_tokens/cli.py) (sincronizacion silenciosa automatica al ejecutar `gt` si hay extensiones desactualizadas).
+- Anadida prueba unitaria `test_auto_sincronizar_integraciones_al_detectar_actualizacion` en [`tests/test_guarda_tokens.py`](../../tests/test_guarda_tokens.py).
+
+## [1.2.2] — 2026-12-25
+
+### Endurecimiento de reglas de integracion: triada obligatoria `gt` + `norma` + `gtm`
+- Actualizadas todas las plantillas de [`recursos/integraciones/`](../../recursos/integraciones/README.md) (`antigravity/AGENTS_RULE.md`, `opencode/AGENTS.md`, `opencode/opencode.json`, `codex/AGENTS.md`, `claude_code/CLAUDE.md`) para:
+  - Exigir de forma obligatoria los tres pilares (`gt`, `norma`, `gtm`) y **prohibir** su sustitucion por herramientas nativas equivalentes.
+  - Restringir el fallback nativo **unicamente** al caso de fallo o ausencia en `PATH` de ese pilar (reportando el error en 1 linea e intentando `gt doctor` / `gt update --install-missing` si falta, sin omitir los otros dos pilares).
+- Actualizados `_generar_skill_md()` y `_generar_plugin_json()` en [`src/guarda_tokens/actualizador.py`](../../src/guarda_tokens/actualizador.py) para reflejar la triada obligatoria en `SKILL.md` y `plugin.json`.
+- Anadida prueba unitaria `test_plantillas_integracion_exigen_triada_sin_libertad_de_omision` en [`tests/test_guarda_tokens.py`](../../tests/test_guarda_tokens.py).
+
 ## [1.2.1] — 2026-12-25
 
 ### Integracion nativa como plugin global de Antigravity y skills (`gtm` parity)

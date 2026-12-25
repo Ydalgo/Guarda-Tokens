@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: EUPL-1.2 OR AGPL-3.0-only
 
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -15,6 +16,7 @@ from unittest.mock import patch
 
 from guarda_tokens.actualizador import (
     REPOS_ECOSISTEMA,
+    auto_sincronizar_integraciones_si_desactualizadas,
     ejecutar_actualizacion,
     gestion_pilar,
     sincronizar_integraciones,
@@ -572,6 +574,63 @@ class TestGuardaTokens(unittest.TestCase):
             self.assertEqual(res["modo"], "check")
             self.assertIn("gtm", res["pilares"])
             self.assertIn("norma", res["pilares"])
+
+    def test_plantillas_integracion_exigen_triada_sin_libertad_de_omision(self) -> None:
+        raiz = Path(__file__).resolve().parents[1]
+        plantillas = (
+            "recursos/integraciones/antigravity/AGENTS_RULE.md",
+            "recursos/integraciones/opencode/AGENTS.md",
+            "recursos/integraciones/codex/AGENTS.md",
+            "recursos/integraciones/claude_code/CLAUDE.md",
+        )
+        for rel in plantillas:
+            texto = (raiz / rel).read_text(encoding="utf-8")
+            texto_lower = texto.lower()
+            self.assertIn("gt", texto_lower, f"Falta gt en {rel}")
+            self.assertIn("norma contexto", texto_lower, f"Falta norma contexto en {rel}")
+            self.assertIn("norma verificar", texto_lower, f"Falta norma verificar en {rel}")
+            self.assertIn("gtm", texto_lower, f"Falta gtm en {rel}")
+            self.assertIn("prohibido", texto_lower, f"Falta prohibicion explicita en {rel}")
+            self.assertIn("fall", texto_lower, f"Falta clausula de fallback solo ante fallo en {rel}")
+            self.assertNotIn("prioriza `gt`", texto_lower, f"Lenguaje debil encontrado en {rel}")
+
+    def test_auto_sincronizar_integraciones_al_detectar_actualizacion(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            home = Path(tmp) / "home"
+            (root / "src/guarda_tokens").mkdir(parents=True)
+            (root / "src/guarda_tokens/__init__.py").write_text('__version__ = "9.9.9"\n', encoding="utf-8")
+
+            p_ag = root / "recursos/integraciones/antigravity/AGENTS_RULE.md"
+            p_ag.parent.mkdir(parents=True)
+            p_ag.write_text("# Regla triada Antigravity\n", encoding="utf-8")
+
+            p_oc = root / "recursos/integraciones/opencode/AGENTS.md"
+            p_oc.parent.mkdir(parents=True)
+            p_oc.write_text("# Regla triada OpenCode\n", encoding="utf-8")
+
+            (home / ".gemini").mkdir(parents=True)
+            (home / ".config/opencode").mkdir(parents=True)
+
+            # Con GT_NO_AUTO_INTEGRATIONS=1 no escribe nada
+            with patch.dict(os.environ, {"GT_NO_AUTO_INTEGRATIONS": "1"}):
+                omitido = auto_sincronizar_integraciones_si_desactualizadas(root, home=home)
+            self.assertEqual(omitido, [])
+            self.assertFalse((home / ".gemini/config/plugins/guarda-tokens/plugin.json").exists())
+
+            # Sin opt-out, detecta que faltan/estan desactualizadas y autoactualiza usando version en disco
+            s1 = auto_sincronizar_integraciones_si_desactualizadas(root, home=home)
+            acciones = {x["agente"]: x["accion"] for x in s1}
+            self.assertEqual(acciones.get("antigravity"), "actualizado")
+            self.assertEqual(acciones.get("opencode"), "actualizado")
+            plugin_txt = (home / ".gemini/config/plugins/guarda-tokens/plugin.json").read_text(encoding="utf-8")
+            self.assertIn('"version": "9.9.9"', plugin_txt)
+
+            # Segunda pasada es idempotente (sin_cambios)
+            s2 = auto_sincronizar_integraciones_si_desactualizadas(root, home=home)
+            acciones2 = {x["agente"]: x["accion"] for x in s2}
+            self.assertEqual(acciones2.get("antigravity"), "sin_cambios")
+            self.assertEqual(acciones2.get("opencode"), "sin_cambios")
 
     def test_json_reparador_y_esquema(self) -> None:
         raw = "Claro, aqui tienes:\n```json\n// comentario\n{'a': True, 'b': None,}\n```"

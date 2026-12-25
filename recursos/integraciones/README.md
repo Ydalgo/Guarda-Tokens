@@ -1,6 +1,6 @@
 # Integraciones de Guarda Tokens (`gt`)
 
-Plantillas portables (Windows, Linux y macOS) para activar el uso obligatorio de `gt` (y `gtm` para Git/GitHub) en cada agente:
+Plantillas portables (Windows, Linux y macOS) para imponer el uso obligatorio de la triada **`gt` + `norma` + `gtm`** en cada agente (fallback nativo **solo** si alguno de los 3 falla o no esta instalado):
 
 | Agente | Plantilla | Destino habitual |
 | :--- | :--- | :--- |

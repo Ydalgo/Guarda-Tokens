@@ -11,7 +11,10 @@ import sys
 from typing import Optional
 
 from guarda_tokens import __version__
-from guarda_tokens.actualizador import ejecutar_actualizacion
+from guarda_tokens.actualizador import (
+    auto_sincronizar_integraciones_si_desactualizadas,
+    ejecutar_actualizacion,
+)
 from guarda_tokens.adaptadores import listar_adaptadores
 from guarda_tokens.api import iniciar_servidor_api
 from guarda_tokens.arbol_motor import MotorArbolHibrido, listar_arbol_compacto
@@ -239,10 +242,14 @@ def main(argv: Optional[list[str]] = None) -> int:
             tools_dir=args.tools_dir,
         )
     elif args.cmd == "serve":
+        auto_sincronizar_integraciones_si_desactualizadas()
         iniciar_servidor_api(host=args.host, port=args.port)
         return 0
     else:
         return 1
+
+    if args.cmd not in ("update", "version", "doctor"):
+        auto_sincronizar_integraciones_si_desactualizadas()
 
     ok = bool(res.get("ok", True))
     salida = envolver_salida(res, comando=args.cmd, version=__version__) if args.envelope else res

@@ -15,7 +15,9 @@ ampliada para gestionar el ecosistema completo (`gt`, `gtm`, `norma`):
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -23,6 +25,8 @@ from pathlib import Path
 from typing import Any, Optional
 
 from guarda_tokens import __version__
+
+_RE_VERSION_INIT = re.compile(r'^__version__\s*=\s*["\']([^"\']+)["\']', re.MULTILINE)
 
 DIR_TOOLS_DEFECTO = Path(
     os.environ.get("GT_TOOLS_DIR") or (Path.home() / ".local" / "share" / "ydalgo-tools")
@@ -85,26 +89,40 @@ _DESTINOS_INTEGRACION: tuple[dict[str, str], ...] = (
 )
 
 
-def _generar_skill_md(cuerpo: str) -> str:
+def _leer_version_en_disco(project_root: Optional[Path] = None) -> str:
+    """Lee `__version__` desde disco (tras un `git pull`) con fallback en memoria."""
+    raiz = project_root or detectar_raiz_proyecto()
+    init_py = raiz / "src" / "guarda_tokens" / "__init__.py"
+    if _es_archivo_seguro(init_py):
+        try:
+            m = _RE_VERSION_INIT.search(init_py.read_text(encoding="utf-8", errors="replace"))
+            if m and m.group(1).strip():
+                return m.group(1).strip()
+        except OSError:
+            pass
+    return __version__
+
+
+def _generar_skill_md(cuerpo: str, *, version: Optional[str] = None) -> str:
+    ver = version or __version__
     return (
         "---\n"
         "name: guarda-tokens\n"
-        "description: Ahorra tokens en cualquier proyecto usando el CLI `gt` (symbols, read con ETag, tree, search, log, sql, verify, job-inbox) y delegando Git/GitHub en `gtm`.\n"
+        "description: Obliga a usar la triada `gt` (ahorro de tokens), `norma` (gobernanza y auditorias) y `gtm` (Git/GitHub); fallback nativo prohibido salvo fallo real de alguno de los 3.\n"
         "---\n\n"
-        f"<!-- gt-version: {__version__} -->\n"
+        f"<!-- gt-version: {ver} -->\n"
         f"{cuerpo.strip()}\n"
     )
 
 
-def _generar_plugin_json() -> str:
-    import json
-
+def _generar_plugin_json(*, version: Optional[str] = None) -> str:
+    ver = version or __version__
     return (
         json.dumps(
             {
                 "name": "guarda-tokens",
-                "version": __version__,
-                "description": "Ahorra tokens en cualquier proyecto usando Guarda Tokens (`gt`) y delega Git/GitHub en `gtm`.",
+                "version": ver,
+                "description": "Uso obligatorio de la triada `gt`, `norma` y `gtm` en todos los proyectos (fallback nativo solo si alguno falla).",
             },
             indent=2,
             ensure_ascii=False,
@@ -187,6 +205,7 @@ def detectar_integraciones_locales(
     """Lista los agentes locales detectados y si la regla de `gt` esta actualizada."""
     raiz = project_root or detectar_raiz_proyecto()
     h = home or Path.home()
+    version_actual = _leer_version_en_disco(raiz)
     resultados: list[dict[str, Any]] = []
 
     for spec in _DESTINOS_INTEGRACION:
@@ -199,12 +218,16 @@ def detectar_integraciones_locales(
         al_dia = False
         if detectado and instalado and plantilla_ok:
             try:
-                esperado_skill = _generar_skill_md(plantilla.read_text(encoding="utf-8", errors="replace"))
+                esperado_skill = _generar_skill_md(
+                    plantilla.read_text(encoding="utf-8", errors="replace"),
+                    version=version_actual,
+                )
                 al_dia = destino.read_text(encoding="utf-8", errors="replace") == esperado_skill
                 if spec.get("plugin_json_rel"):
                     p_json = h / spec["plugin_json_rel"]
                     al_dia = al_dia and _es_archivo_seguro(p_json) and (
-                        p_json.read_text(encoding="utf-8", errors="replace") == _generar_plugin_json()
+                        p_json.read_text(encoding="utf-8", errors="replace")
+                        == _generar_plugin_json(version=version_actual)
                     )
                 if spec.get("rule_rel"):
                     p_rule = h / spec["rule_rel"]
@@ -225,7 +248,7 @@ def detectar_integraciones_locales(
                 "destino": str(destino),
                 "plantilla": str(plantilla),
                 "plantilla_existe": plantilla_ok,
-                "version": __version__,
+                "version": version_actual,
             }
         )
     return resultados
@@ -240,6 +263,7 @@ def sincronizar_integraciones(
     """Instala o actualiza el plugin/skill de `gt` en cada agente local detectado."""
     raiz = project_root or detectar_raiz_proyecto()
     h = home or Path.home()
+    version_actual = _leer_version_en_disco(raiz)
     estado = detectar_integraciones_locales(project_root=raiz, home=h)
     if check_only:
         return estado
@@ -259,11 +283,11 @@ def sincronizar_integraciones(
         try:
             cuerpo = plantilla.read_text(encoding="utf-8")
             destino.parent.mkdir(parents=True, exist_ok=True)
-            destino.write_text(_generar_skill_md(cuerpo), encoding="utf-8")
+            destino.write_text(_generar_skill_md(cuerpo, version=version_actual), encoding="utf-8")
             if spec.get("plugin_json_rel"):
                 p_json = h / spec["plugin_json_rel"]
                 p_json.parent.mkdir(parents=True, exist_ok=True)
-                p_json.write_text(_generar_plugin_json(), encoding="utf-8")
+                p_json.write_text(_generar_plugin_json(version=version_actual), encoding="utf-8")
             if spec.get("rule_rel"):
                 p_rule = h / spec["rule_rel"]
                 p_rule.parent.mkdir(parents=True, exist_ok=True)
@@ -272,6 +296,34 @@ def sincronizar_integraciones(
         except OSError as exc:
             salida.append({**item, "accion": "error", "error": str(exc)})
     return salida
+
+
+def auto_sincronizar_integraciones_si_desactualizadas(
+    project_root: Optional[Path] = None,
+    *,
+    home: Optional[Path] = None,
+) -> list[dict[str, Any]]:
+    """Autoactualiza integraciones solo si se detecta alguna version/plantilla desactualizada.
+
+    Operacion local, sin red, idempotente y segura en entornos restringidos (sandbox).
+    Puede desactivarse con `GT_NO_AUTO_INTEGRATIONS=1`.
+    """
+    if os.environ.get("GT_NO_AUTO_INTEGRATIONS") == "1":
+        return []
+    try:
+        estado = detectar_integraciones_locales(project_root=project_root, home=home)
+        requiere_sync = any(
+            item["detectado"] and item["plantilla_existe"] and not item["al_dia"]
+            for item in estado
+        )
+        if requiere_sync:
+            return sincronizar_integraciones(project_root=project_root, home=home, check_only=False)
+        return [
+            {**item, "accion": "sin_cambios" if item["detectado"] else "omitido"}
+            for item in estado
+        ]
+    except OSError:
+        return []
 
 
 def gestion_pilar(
@@ -364,11 +416,47 @@ def ejecutar_actualizacion(
     if pull:
         git_info = _estado_git_remoto(raiz, check_only=check_only, git_bin=git_bin)
 
-    integraciones = (
-        sincronizar_integraciones(raiz, home=home, check_only=check_only)
-        if update_integrations
-        else []
-    )
+    integraciones: list[dict[str, Any]] = []
+    if update_integrations:
+        if (
+            not check_only
+            and pull
+            and git_info.get("pulled")
+            and "already up to date" not in str(git_info.get("output") or "").lower()
+            and os.environ.get("GT_INTERNAL_POST_PULL") != "1"
+        ):
+            # Re-ejecutar sincronizacion en subproceso para cargar codigo/version recien descargados.
+            py = python_bin or sys.executable
+            env_sub = {**os.environ, "GT_INTERNAL_POST_PULL": "1"}
+            script = (
+                "import json; from pathlib import Path; "
+                "from guarda_tokens.actualizador import sincronizar_integraciones; "
+                f"home={repr(str(home)) if home else 'None'}; "
+                "print(json.dumps(sincronizar_integraciones("
+                f"Path({repr(str(raiz))}), "
+                "home=Path(home) if home else None, check_only=False)))"
+            )
+            try:
+                proc = subprocess.run(
+                    [py, "-c", script],
+                    cwd=str(raiz),
+                    env=env_sub,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=30,
+                )
+                if proc.returncode == 0 and (proc.stdout or "").strip():
+                    integraciones = json.loads(proc.stdout.strip())
+            except (OSError, subprocess.SubprocessError, ValueError):
+                integraciones = []
+        if not integraciones:
+            integraciones = sincronizar_integraciones(raiz, home=home, check_only=check_only)
+
+    integraciones_actualizadas = [
+        item["agente"] for item in integraciones if item.get("accion") == "actualizado"
+    ]
 
     pilares: dict[str, dict[str, Any]] = {}
     for nombre in ("gtm", "norma"):
@@ -390,11 +478,12 @@ def ejecutar_actualizacion(
     return {
         "ok": ok,
         "tool": "gt",
-        "version": __version__,
+        "version": _leer_version_en_disco(raiz),
         "modo": "check" if check_only else "apply",
         "project_root": str(raiz),
         "git": git_info,
         "integraciones": integraciones,
+        "integraciones_actualizadas": integraciones_actualizadas,
         "pilares": pilares,
         "pilares_faltantes": faltantes,
     }

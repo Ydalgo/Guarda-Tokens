@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from guarda_tokens import __version__
+from guarda_tokens.actualizador import auto_sincronizar_integraciones_si_desactualizadas
 from guarda_tokens.configuracion import (
     RUTA_ALMACEN_CRUDO,
     RUTA_DATOS_DEFECTO,
@@ -120,6 +121,11 @@ def diagnosticar_ecosistema() -> dict[str, Any]:
             f"Verifica permisos de escritura en '{RUTA_DATOS_DEFECTO}' (o ajusta GT_DATA_DIR)."
         )
 
+    integraciones = auto_sincronizar_integraciones_si_desactualizadas()
+    integraciones_actualizadas = [
+        item["agente"] for item in integraciones if item.get("accion") == "actualizado"
+    ]
+
     ok = python_ok and datos_escribible and jobs_escribible
     return {
         "ok": ok,
@@ -137,5 +143,7 @@ def diagnosticar_ecosistema() -> dict[str, Any]:
             "almacen_crudo_existe": RUTA_ALMACEN_CRUDO.is_file(),
         },
         "herramientas": herramientas,
+        "integraciones": integraciones,
+        "integraciones_actualizadas": integraciones_actualizadas,
         "recomendaciones": recomendaciones,
     }
