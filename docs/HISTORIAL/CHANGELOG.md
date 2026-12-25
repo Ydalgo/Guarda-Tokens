@@ -1,5 +1,14 @@
 # Historial de Cambios (CHANGELOG) — Guarda Tokens
 
+## [1.2.1] — 2026-12-25
+
+### Integracion nativa como plugin global de Antigravity y skills (`gtm` parity)
+- Actualizado [`src/guarda_tokens/actualizador.py`](../../src/guarda_tokens/actualizador.py) para instalar **`guarda-tokens`** con el formato nativo de cada agente:
+  - **Antigravity (`antigravity-plugin`):** `~/.gemini/config/plugins/guarda-tokens/` (`plugin.json`, `skills/guarda-tokens/SKILL.md` y `rules/AGENTS.md` activa en todos los proyectos).
+  - **OpenCode / Codex / Claude Code (`skill-md`):** `<agente>/skills/guarda-tokens/SKILL.md`.
+- Actualizada [`docs/ECOSISTEMA_V1.md`](../ECOSISTEMA_V1.md) (seccion 3.2) y [`tests/test_guarda_tokens.py`](../../tests/test_guarda_tokens.py).
+- Ejecutado `gt update --no-pull`: plugin/skills instalados y actualizados en `antigravity`, `opencode` y `codex`. **19/19 pruebas OK** en `9.026s`.
+
 ## [1.2.0] — 2026-12-25
 
 ### Autoactualizacion desde GitHub (`gt update`), instalacion de pilares faltantes e integracion automatica

@@ -512,11 +512,14 @@ class TestGuardaTokens(unittest.TestCase):
             self.assertFalse(ag_chk["instalado"])
             self.assertFalse(Path(ag_chk["destino"]).exists())
 
-            # 2. Primera sincronizacion instala la regla
+            # 2. Primera sincronizacion instala el plugin nativo (plugin.json + SKILL.md + rules/AGENTS.md)
             s1 = sincronizar_integraciones(root, home=home, check_only=False)
             ag_s1 = next(x for x in s1 if x["agente"] == "antigravity")
             self.assertEqual(ag_s1["accion"], "actualizado")
+            self.assertEqual(ag_s1["formato"], "antigravity-plugin")
             self.assertTrue(Path(ag_s1["destino"]).is_file())
+            self.assertTrue((home / ".gemini/config/plugins/guarda-tokens/plugin.json").is_file())
+            self.assertTrue((home / ".gemini/config/plugins/guarda-tokens/rules/AGENTS.md").is_file())
             oc_s1 = next(x for x in s1 if x["agente"] == "opencode")
             self.assertEqual(oc_s1["accion"], "omitido")
 

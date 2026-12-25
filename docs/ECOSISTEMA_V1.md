@@ -73,12 +73,12 @@ Toda herramienta del ecosistema debe aceptar estos flags **antes** del subcomand
 
 Solo se escribe si la carpeta base del agente existe en el sistema. **Nunca** se sobrescriben archivos principales del usuario (`AGENTS.md`, `CLAUDE.md`).
 
-| Agente | Carpeta base detectada | Archivo gestionado |
-| :--- | :--- | :--- |
-| `antigravity` | `~/.gemini` | `~/.gemini/config/rules/<tool-slug>.md` |
-| `opencode` | `~/.config/opencode` | `~/.config/opencode/rules/<tool-slug>.md` |
-| `codex` | `~/.codex` | `~/.codex/rules/<tool-slug>.md` |
-| `claude_code` | `~/.claude` | `~/.claude/rules/<tool-slug>.md` |
+| Agente | Formato | Carpeta base detectada | Archivos gestionados |
+| :--- | :--- | :--- | :--- |
+| `antigravity` | `antigravity-plugin` | `~/.gemini` | `~/.gemini/config/plugins/<tool-slug>/plugin.json`, `skills/<tool-slug>/SKILL.md` y `rules/AGENTS.md` |
+| `opencode` | `skill-md` | `~/.config/opencode` | `~/.config/opencode/skills/<tool-slug>/SKILL.md` |
+| `codex` | `skill-md` | `~/.codex` | `~/.codex/skills/<tool-slug>/SKILL.md` |
+| `claude_code` | `skill-md` | `~/.claude` | `~/.claude/skills/<tool-slug>/SKILL.md` |
 
 > **Robustez en entornos restringidos (sandbox):** Toda comprobacion `is_dir()` / `is_file()` sobre rutas bajo `Path.home()` debe capturar `OSError` / `PermissionError` y devolver `False` sin lanzar excepcion.
 

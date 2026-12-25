@@ -46,33 +46,71 @@ REPOS_ECOSISTEMA: dict[str, dict[str, str]] = {
     },
 }
 
-# Plantillas de integracion no destructivas por agente detectado.
+# Plantillas de integracion nativas por agente detectado (paridad con `gtm`).
 _DESTINOS_INTEGRACION: tuple[dict[str, str], ...] = (
     {
         "agente": "antigravity",
+        "formato": "antigravity-plugin",
         "base_rel": ".gemini",
-        "destino_rel": ".gemini/config/rules/guarda-tokens.md",
+        "install_dir_rel": ".gemini/config/plugins/guarda-tokens",
+        "destino_rel": ".gemini/config/plugins/guarda-tokens/skills/guarda-tokens/SKILL.md",
+        "rule_rel": ".gemini/config/plugins/guarda-tokens/rules/AGENTS.md",
+        "plugin_json_rel": ".gemini/config/plugins/guarda-tokens/plugin.json",
         "plantilla_rel": "recursos/integraciones/antigravity/AGENTS_RULE.md",
     },
     {
         "agente": "opencode",
+        "formato": "skill-md",
         "base_rel": ".config/opencode",
-        "destino_rel": ".config/opencode/rules/guarda-tokens.md",
+        "install_dir_rel": ".config/opencode/skills/guarda-tokens",
+        "destino_rel": ".config/opencode/skills/guarda-tokens/SKILL.md",
         "plantilla_rel": "recursos/integraciones/opencode/AGENTS.md",
     },
     {
         "agente": "codex",
+        "formato": "skill-md",
         "base_rel": ".codex",
-        "destino_rel": ".codex/rules/guarda-tokens.md",
+        "install_dir_rel": ".codex/skills/guarda-tokens",
+        "destino_rel": ".codex/skills/guarda-tokens/SKILL.md",
         "plantilla_rel": "recursos/integraciones/codex/AGENTS.md",
     },
     {
         "agente": "claude_code",
+        "formato": "skill-md",
         "base_rel": ".claude",
-        "destino_rel": ".claude/rules/guarda-tokens.md",
+        "install_dir_rel": ".claude/skills/guarda-tokens",
+        "destino_rel": ".claude/skills/guarda-tokens/SKILL.md",
         "plantilla_rel": "recursos/integraciones/claude_code/CLAUDE.md",
     },
 )
+
+
+def _generar_skill_md(cuerpo: str) -> str:
+    return (
+        "---\n"
+        "name: guarda-tokens\n"
+        "description: Ahorra tokens en cualquier proyecto usando el CLI `gt` (symbols, read con ETag, tree, search, log, sql, verify, job-inbox) y delegando Git/GitHub en `gtm`.\n"
+        "---\n\n"
+        f"<!-- gt-version: {__version__} -->\n"
+        f"{cuerpo.strip()}\n"
+    )
+
+
+def _generar_plugin_json() -> str:
+    import json
+
+    return (
+        json.dumps(
+            {
+                "name": "guarda-tokens",
+                "version": __version__,
+                "description": "Ahorra tokens en cualquier proyecto usando Guarda Tokens (`gt`) y delega Git/GitHub en `gtm`.",
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+        + "\n"
+    )
 
 
 def detectar_raiz_proyecto() -> Path:
@@ -161,20 +199,33 @@ def detectar_integraciones_locales(
         al_dia = False
         if detectado and instalado and plantilla_ok:
             try:
-                al_dia = destino.read_text(encoding="utf-8", errors="replace") == plantilla.read_text(
-                    encoding="utf-8", errors="replace"
-                )
+                esperado_skill = _generar_skill_md(plantilla.read_text(encoding="utf-8", errors="replace"))
+                al_dia = destino.read_text(encoding="utf-8", errors="replace") == esperado_skill
+                if spec.get("plugin_json_rel"):
+                    p_json = h / spec["plugin_json_rel"]
+                    al_dia = al_dia and _es_archivo_seguro(p_json) and (
+                        p_json.read_text(encoding="utf-8", errors="replace") == _generar_plugin_json()
+                    )
+                if spec.get("rule_rel"):
+                    p_rule = h / spec["rule_rel"]
+                    al_dia = al_dia and _es_archivo_seguro(p_rule) and (
+                        p_rule.read_text(encoding="utf-8", errors="replace")
+                        == plantilla.read_text(encoding="utf-8", errors="replace")
+                    )
             except OSError:
                 al_dia = False
         resultados.append(
             {
                 "agente": spec["agente"],
+                "formato": spec["formato"],
                 "detectado": detectado,
                 "instalado": instalado,
                 "al_dia": al_dia,
+                "install_dir": str(h / spec["install_dir_rel"]),
                 "destino": str(destino),
                 "plantilla": str(plantilla),
                 "plantilla_existe": plantilla_ok,
+                "version": __version__,
             }
         )
     return resultados
@@ -186,11 +237,14 @@ def sincronizar_integraciones(
     home: Optional[Path] = None,
     check_only: bool = False,
 ) -> list[dict[str, Any]]:
-    """Instala o actualiza la regla de `gt` en cada agente local detectado."""
-    estado = detectar_integraciones_locales(project_root=project_root, home=home)
+    """Instala o actualiza el plugin/skill de `gt` en cada agente local detectado."""
+    raiz = project_root or detectar_raiz_proyecto()
+    h = home or Path.home()
+    estado = detectar_integraciones_locales(project_root=raiz, home=h)
     if check_only:
         return estado
 
+    specs = {s["agente"]: s for s in _DESTINOS_INTEGRACION}
     salida: list[dict[str, Any]] = []
     for item in estado:
         if not item["detectado"] or not item["plantilla_existe"]:
@@ -198,12 +252,22 @@ def sincronizar_integraciones(
             continue
         destino = Path(item["destino"])
         plantilla = Path(item["plantilla"])
+        spec = specs[item["agente"]]
         if item["al_dia"]:
             salida.append({**item, "accion": "sin_cambios"})
             continue
         try:
+            cuerpo = plantilla.read_text(encoding="utf-8")
             destino.parent.mkdir(parents=True, exist_ok=True)
-            destino.write_text(plantilla.read_text(encoding="utf-8"), encoding="utf-8")
+            destino.write_text(_generar_skill_md(cuerpo), encoding="utf-8")
+            if spec.get("plugin_json_rel"):
+                p_json = h / spec["plugin_json_rel"]
+                p_json.parent.mkdir(parents=True, exist_ok=True)
+                p_json.write_text(_generar_plugin_json(), encoding="utf-8")
+            if spec.get("rule_rel"):
+                p_rule = h / spec["rule_rel"]
+                p_rule.parent.mkdir(parents=True, exist_ok=True)
+                p_rule.write_text(cuerpo, encoding="utf-8")
             salida.append({**item, "instalado": True, "al_dia": True, "accion": "actualizado"})
         except OSError as exc:
             salida.append({**item, "accion": "error", "error": str(exc)})
