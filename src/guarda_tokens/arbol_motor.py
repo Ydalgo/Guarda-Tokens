@@ -1,0 +1,277 @@
+# SPDX-FileCopyrightText: Guarda Tokens Contributors
+# SPDX-License-Identifier: EUPL-1.2 OR AGPL-3.0-only
+
+"""Motor de enrutamiento en arbol hibrido para Guarda Tokens (`gt`).
+
+Combina:
+- Tronco estatico por dominio (`fs.*`, `code.*`, `test.*`, `log.*`, `data.*`,
+  `git.*`, `audit.*`, `deps.*`) para telemetria exacta por nodo.
+- Hojas adaptativas: `fs.read` con cache por ETag/SHA-256 (anti-relectura),
+  `fs.tree` compacto y delegacion `git.*` -> `gtm` (GitHub Token Manager).
+- Middleware automatico de reparacion JSON (`json_reparador.reparar_json`).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+from collections import defaultdict
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+from guarda_tokens.auditor import generar_informe_compacto
+from guarda_tokens.configuracion import (
+    DIR_EXCLUIR,
+    JOB_TIMEOUT_S_DEFECTO,
+    MAX_DETALLE_CHARS,
+    SYNC_WAIT_MS_DEFECTO,
+    sha256_archivo,
+)
+from guarda_tokens.dependencias import verificar_dependencias
+from guarda_tokens.herramientas_ahorro import (
+    buscar_json,
+    consulta_sqlite_compacta,
+    mapa_simbolos,
+    resumen_log,
+    verificar_rapido,
+)
+from guarda_tokens.jobs import GestorJobs
+from guarda_tokens.json_reparador import reparar_json, validar_esquema
+
+HandlerNodo = Callable[[dict[str, Any]], dict[str, Any]]
+
+
+def listar_arbol_compacto(
+    ruta: str | Path = ".",
+    max_depth: int = 3,
+    limite: int = 80,
+) -> dict[str, Any]:
+    """Devuelve un arbol compacto de directorios/archivos omitiendo ruido."""
+    base = Path(ruta)
+    if not base.is_dir():
+        return {"ok": False, "error": f"No existe el directorio: {base}"}
+
+    items: list[str] = []
+    truncado = False
+    base_len = len(base.resolve().parts)
+
+    for raiz, dirs, archivos in os.walk(base):
+        p_raiz = Path(raiz)
+        prof = len(p_raiz.resolve().parts) - base_len
+        if prof >= max_depth:
+            dirs[:] = []
+        else:
+            dirs[:] = sorted(d for d in dirs if d.lower() not in DIR_EXCLUIR)
+
+        for nombre in sorted(archivos):
+            if len(items) >= max(1, int(limite)):
+                truncado = True
+                break
+            rel = (p_raiz / nombre).relative_to(base).as_posix()
+            items.append(rel)
+        if truncado:
+            break
+
+    return {
+        "ok": True,
+        "raiz": str(base),
+        "total": len(items),
+        "truncado": truncado,
+        "items": items,
+    }
+
+
+def _delegar_gtm(args: list[str], cwd: Optional[str] = None, timeout_s: int = JOB_TIMEOUT_S_DEFECTO) -> dict[str, Any]:
+    """Delega operaciones Git/GitHub en `gtm` sin duplicar logica ni tokens."""
+    ejecutable = shutil.which("gtm")
+    if not ejecutable:
+        return {
+            "ok": False,
+            "error": "No se encontro 'gtm' (GitHub Token Manager) en PATH.",
+            "sugerencia": "Instala/habilita `gtm` para ejecutar nodos `git.*`.",
+        }
+    try:
+        proc = subprocess.run(
+            [ejecutable, *args],
+            cwd=cwd or None,
+            capture_output=True,
+            text=True,
+            timeout=max(1, int(timeout_s)),
+        )
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "estado": "timeout", "error": f"gtm excedio {timeout_s}s"}
+    except OSError as exc:
+        return {"ok": False, "error": str(exc)}
+
+    salida = (proc.stdout or "").strip()
+    err = (proc.stderr or "").strip()
+    return {
+        "ok": proc.returncode == 0,
+        "exit_code": proc.returncode,
+        "salida": salida[:MAX_DETALLE_CHARS],
+        "error": err[:MAX_DETALLE_CHARS] if proc.returncode != 0 else "",
+    }
+
+
+class MotorArbolHibrido:
+    """Enrutador en arbol hibrido con cache ETag para `fs.read` y telemetria por nodo."""
+
+    def __init__(self, gestor_jobs: Optional[GestorJobs] = None) -> None:
+        self._cache_etag: dict[str, str] = {}
+        self.gestor_jobs = gestor_jobs
+        self._telemetria: dict[str, dict[str, int]] = defaultdict(
+            lambda: {"llamadas": 0, "errores": 0, "bytes_salida": 0, "cache_hits": 0}
+        )
+        self._nodos: dict[str, HandlerNodo] = {
+            "fs.read": self._nodo_fs_read,
+            "fs.tree": self._nodo_fs_tree,
+            "code.symbols": self._nodo_code_symbols,
+            "code.search": self._nodo_code_search,
+            "test.verify": self._nodo_test_verify,
+            "log.summary": self._nodo_log_summary,
+            "data.sql": self._nodo_data_sql,
+            "git.gtm": self._nodo_git_gtm,
+            "audit.report": self._nodo_audit_report,
+            "job.inbox": self._nodo_job_inbox,
+            "deps.check": lambda _d: verificar_dependencias(),
+        }
+
+    def listar_nodos(self) -> list[str]:
+        return sorted(self._nodos)
+
+    def registrar_nodo(self, nombre: str, handler: HandlerNodo) -> None:
+        """Permite acoplar hojas/plugins dinamicos al arbol sin tocar el tronco."""
+        self._nodos[nombre] = handler
+
+    def telemetria(self) -> dict[str, dict[str, int]]:
+        return {k: dict(v) for k, v in sorted(self._telemetria.items())}
+
+    def ejecutar(self, nodo: str, payload: Any = None) -> dict[str, Any]:
+        handler = self._nodos.get(nodo)
+        if handler is None:
+            return {
+                "ok": False,
+                "error": f"Nodo desconocido: {nodo!r}",
+                "nodos_validos": self.listar_nodos(),
+            }
+
+        rep = reparar_json(payload if payload is not None else {})
+        if not rep.get("ok"):
+            self._telemetria[nodo]["llamadas"] += 1
+            self._telemetria[nodo]["errores"] += 1
+            return rep
+
+        data = rep["data"]
+        if not isinstance(data, dict):
+            self._telemetria[nodo]["llamadas"] += 1
+            self._telemetria[nodo]["errores"] += 1
+            return {
+                "ok": False,
+                "error": "El payload del nodo debe ser un objeto JSON.",
+                "sugerencia": 'Ejemplo: {"path": "archivo.py"}',
+            }
+
+        res = handler(data)
+        if rep.get("reparado"):
+            res = dict(res)
+            res["json_reparado"] = rep.get("cambios", [])
+
+        t = self._telemetria[nodo]
+        t["llamadas"] += 1
+        if not res.get("ok", True):
+            t["errores"] += 1
+        if res.get("sin_cambios"):
+            t["cache_hits"] += 1
+        t["bytes_salida"] += len(json.dumps(res, ensure_ascii=False).encode("utf-8"))
+        return res
+
+    # -- Hojas del arbol -----------------------------------------------------
+
+    def _nodo_fs_read(self, data: dict[str, Any]) -> dict[str, Any]:
+        val = validar_esquema(data, requeridos=("path",), defaults={"start": 1, "end": 200, "etag": None})
+        if not val["ok"]:
+            return val
+        d = val["data"]
+        p = Path(str(d["path"]))
+        if not p.is_file():
+            return {"ok": False, "error": f"No existe el archivo: {p}"}
+
+        etag_actual = sha256_archivo(p)[:16]
+        clave = f"{p.resolve()}:{int(d['start'])}:{int(d['end'])}"
+        etag_prev = d.get("etag") or self._cache_etag.get(clave)
+        if etag_prev and etag_prev == etag_actual:
+            return {"ok": True, "sin_cambios": True, "etag": etag_actual, "path": str(p)}
+
+        lineas = p.read_text(encoding="utf-8", errors="replace").splitlines()
+        inicio = max(1, int(d["start"]))
+        fin = max(inicio, min(len(lineas), int(d["end"])))
+        self._cache_etag[clave] = etag_actual
+        return {
+            "ok": True,
+            "sin_cambios": False,
+            "etag": etag_actual,
+            "path": str(p),
+            "rango": [inicio, fin],
+            "total_lineas": len(lineas),
+            "contenido": "\n".join(lineas[inicio - 1 : fin]),
+        }
+
+    def _nodo_fs_tree(self, data: dict[str, Any]) -> dict[str, Any]:
+        return listar_arbol_compacto(
+            ruta=data.get("dir") or ".",
+            max_depth=int(data.get("depth") or 3),
+            limite=int(data.get("limit") or 80),
+        )
+
+    def _nodo_code_symbols(self, data: dict[str, Any]) -> dict[str, Any]:
+        val = validar_esquema(data, requeridos=("path",))
+        return mapa_simbolos(val["data"]["path"]) if val["ok"] else val
+
+    def _nodo_code_search(self, data: dict[str, Any]) -> dict[str, Any]:
+        val = validar_esquema(data, requeridos=("pattern",), defaults={"dir": ".", "limit": 25, "ext": None})
+        if not val["ok"]:
+            return val
+        d = val["data"]
+        return buscar_json(d["dir"], d["pattern"], limite=int(d["limit"]), extensiones=d.get("ext"))
+
+    def _nodo_test_verify(self, data: dict[str, Any]) -> dict[str, Any]:
+        return verificar_rapido(
+            archivos_py=data.get("py"),
+            archivos_js=data.get("js"),
+            unittest_dir=data.get("unittest_dir"),
+            unittest_pattern=data.get("unittest_pattern"),
+            python_bin=data.get("python_bin"),
+        )
+
+    def _nodo_log_summary(self, data: dict[str, Any]) -> dict[str, Any]:
+        val = validar_esquema(data, requeridos=("path",), defaults={"lines": 25})
+        return resumen_log(val["data"]["path"], lineas=int(val["data"]["lines"])) if val["ok"] else val
+
+    def _nodo_data_sql(self, data: dict[str, Any]) -> dict[str, Any]:
+        val = validar_esquema(data, requeridos=("db_path", "query"), defaults={"limit": 20})
+        if not val["ok"]:
+            return val
+        d = val["data"]
+        return consulta_sqlite_compacta(d["db_path"], d["query"], limite=int(d["limit"]))
+
+    def _nodo_git_gtm(self, data: dict[str, Any]) -> dict[str, Any]:
+        args = data.get("args")
+        if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+            return {
+                "ok": False,
+                "error": "El nodo git.gtm requiere `args` como lista de strings.",
+                "sugerencia": 'Ejemplo: {"args": ["status"]}',
+            }
+        return _delegar_gtm(args, cwd=data.get("cwd"), timeout_s=int(data.get("timeout_s") or JOB_TIMEOUT_S_DEFECTO))
+
+    def _nodo_audit_report(self, data: dict[str, Any]) -> dict[str, Any]:
+        return generar_informe_compacto(data.get("db_path"), limite=int(data.get("limit") or 12))
+
+    def _nodo_job_inbox(self, data: dict[str, Any]) -> dict[str, Any]:
+        gestor = self.gestor_jobs or GestorJobs()
+        return gestor.recoger_bandeja(
+            conversation_id=data.get("conversation_id"),
+            limpiar=bool(data.get("clean", False)),
+        )

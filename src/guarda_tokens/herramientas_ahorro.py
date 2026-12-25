@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 from typing import Any, Optional
 
-IGNORAR_DIRS = frozenset({".git", "__pycache__", "node_modules", ".venv", "venv", "runtime", "binarios", "datos", "compilaciones", "dist", "build"})
+from guarda_tokens.configuracion import DIR_EXCLUIR as IGNORAR_DIRS, abrir_sqlite_ro
 
 
 def mapa_simbolos(ruta: str | Path) -> dict[str, Any]:
@@ -167,7 +167,7 @@ def consulta_sqlite_compacta(ruta_db: str | Path, query: str, limite: int = 20) 
     p = Path(ruta_db)
     if not p.is_file():
         return {"ok": False, "error": f"No existe la BD: {p}"}
-    conn = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
+    conn = abrir_sqlite_ro(p)
     conn.row_factory = sqlite3.Row
     try:
         rows = conn.execute(q).fetchmany(max(1, int(limite)))

@@ -11,7 +11,22 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
+from guarda_tokens.adaptadores import listar_adaptadores, obtener_adaptador
+from guarda_tokens.almacen_crudo import (
+    ingestar_archivo,
+    inicializar_almacen_crudo,
+    resumen_almacen_crudo,
+)
 from guarda_tokens.api import crear_servidor_api
+from guarda_tokens.arbol_motor import MotorArbolHibrido, listar_arbol_compacto
+from guarda_tokens.configuracion import abrir_sqlite_ro, sha256_texto
+from guarda_tokens.dependencias import (
+    DEPENDENCIAS_EXTERNAS_OBLIGATORIAS,
+    MODULOS_INTERNOS,
+    verificar_dependencias,
+)
+from guarda_tokens.jobs import GestorJobs, formatear_prompt_retorno
+from guarda_tokens.json_reparador import reparar_json, validar_esquema
 from guarda_tokens.auditor import clasificar_comando, generar_informe_compacto, indexar_transcripts
 from guarda_tokens.herramientas_ahorro import (
     buscar_json,
@@ -96,6 +111,464 @@ class TestGuardaTokens(unittest.TestCase):
             self.assertTrue(q_ok["ok"])
             q_bad = consulta_sqlite_compacta(db, "DROP TABLE conversaciones;")
             self.assertFalse(q_bad["ok"])
+
+    def test_auditor_privacy_strict_y_hashes_locales(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            brain = Path(tmp) / "brain"
+            log_dir = brain / "conv-secreta-123" / ".system_generated" / "logs"
+            log_dir.mkdir(parents=True)
+            prompt_privado = "Clave del cliente ACME: token_super_secreto_999"
+            evs = [
+                {
+                    "type": "USER_INPUT",
+                    "created_at": "2026-12-24T11:00:00Z",
+                    "content": f"<USER_REQUEST>{prompt_privado}</USER_REQUEST>",
+                },
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "created_at": "2026-12-24T11:00:01Z",
+                    "model": "gemini-test",
+                    "input_tokens": 120,
+                    "output_tokens": 30,
+                    "cache_read_tokens": 400,
+                    "tool_calls": [
+                        {
+                            "name": "read_file",
+                            "arguments": {"Path": "D:/clientes/acme/cliente_secreto.py"},
+                        },
+                        {
+                            "name": "run_command",
+                            "arguments": {
+                                "CommandLine": "rg token_super_secreto cliente_secreto.py",
+                                "toolSummary": "Buscar token secreto de ACME",
+                            },
+                        },
+                    ],
+                },
+                {"type": "GENERIC", "created_at": "2026-12-24T11:00:02Z", "content": "a" * 80},
+                {"type": "GENERIC", "created_at": "2026-12-24T11:00:03Z", "content": "b" * 40, "exit_code": 0},
+            ]
+            (log_dir / "transcript.jsonl").write_text("\n".join(json.dumps(e) for e in evs), encoding="utf-8")
+            db = Path(tmp) / "hist_priv.db"
+
+            res = indexar_transcripts(
+                dir_brain=brain,
+                ruta_db=db,
+                privacy_strict=True,
+                sal_privacidad="sal-prueba-fija",
+            )
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["privacy_strict"])
+            self.assertEqual(res["origen"], "antigravity")
+            self.assertEqual(res["input_tokens_real"], 120)
+            self.assertEqual(res["cache_read_tokens_real"], 400)
+
+            rep = generar_informe_compacto(db)
+            self.assertTrue(rep["ok"])
+            self.assertTrue(rep["privacy_strict"])
+            self.assertEqual(rep["origenes"], ["antigravity"])
+            self.assertNotIn("cliente_secreto", json.dumps(rep))
+            self.assertNotIn("acme", json.dumps(rep).lower())
+
+            q_conv = consulta_sqlite_compacta(db, "SELECT conversation_id, origen FROM conversaciones;")
+            self.assertTrue(q_conv["ok"])
+            conv_id_guardado = q_conv["filas"][0]["conversation_id"]
+            self.assertTrue(conv_id_guardado.startswith("conv#"))
+            self.assertNotIn("conv-secreta-123", conv_id_guardado)
+
+            q_turnos = consulta_sqlite_compacta(db, "SELECT prompt_texto, prompt_chars FROM turnos_prompt;")
+            self.assertEqual(q_turnos["filas"][0]["prompt_texto"], "")
+            self.assertEqual(q_turnos["filas"][0]["prompt_chars"], len(prompt_privado))
+
+            q_acc = consulta_sqlite_compacta(
+                db,
+                "SELECT herramienta, categoria_fina, objetivo, resumen, comando_o_ruta FROM acciones_herramientas ORDER BY id;",
+            )
+            read_row, cmd_row = q_acc["filas"]
+            self.assertTrue(read_row["objetivo"].startswith("arch#") and read_row["objetivo"].endswith(".py"))
+            self.assertEqual(read_row["resumen"], "")
+            self.assertEqual(read_row["comando_o_ruta"], "")
+            self.assertEqual(cmd_row["categoria_fina"], "search:.py")
+            self.assertNotIn("cliente_secreto", cmd_row["objetivo"])
+            self.assertEqual(cmd_row["resumen"], "")
+            self.assertEqual(cmd_row["comando_o_ruta"], "")
+
+    def test_interfaz_adaptadores_multi_agente(self) -> None:
+        adaptadores = {a["nombre"]: a for a in listar_adaptadores()}
+        self.assertTrue(adaptadores["antigravity"]["implementado"])
+        self.assertTrue(adaptadores["opencode"]["implementado"])
+        self.assertFalse(adaptadores["claude_code"]["implementado"])
+
+        with self.assertRaises(NotImplementedError):
+            list(obtener_adaptador("claude_code").iterar_sesiones())
+        with self.assertRaises(ValueError):
+            obtener_adaptador("inexistente")
+
+    def test_adaptador_opencode_real_y_exclusion_sensibles(self) -> None:
+        import sqlite3
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            oc_db = root / "opencode.db"
+            c = sqlite3.connect(str(oc_db))
+            c.executescript(
+                """
+                CREATE TABLE session_v2 (
+                    id TEXT PRIMARY KEY,
+                    directory TEXT,
+                    title TEXT,
+                    model TEXT,
+                    tokens_input INTEGER,
+                    tokens_output INTEGER,
+                    tokens_cache_read INTEGER,
+                    time_created TEXT
+                );
+                CREATE TABLE session_part (
+                    session_id TEXT,
+                    ordinal INTEGER,
+                    type TEXT,
+                    data TEXT,
+                    time_created TEXT
+                );
+                CREATE TABLE credential (id TEXT PRIMARY KEY, secret TEXT);
+                """
+            )
+            c.execute(
+                "INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?);",
+                (
+                    "ses-1",
+                    "D:/clientes/acme",
+                    "Titulo privado",
+                    json.dumps({"id": "deepseek-test", "providerID": "opencode"}),
+                    300,
+                    40,
+                    1200,
+                    "2026-12-25T01:00:00Z",
+                ),
+            )
+            c.execute(
+                "INSERT INTO session_part VALUES (?, ?, ?, ?, ?);",
+                ("ses-1", 1, "text", json.dumps({"text": "Prompt secreto de OpenCode"}), "2026-12-25T01:00:01Z"),
+            )
+            c.execute(
+                "INSERT INTO session_part VALUES (?, ?, ?, ?, ?);",
+                (
+                    "ses-1",
+                    2,
+                    "tool",
+                    json.dumps({"tool": "read", "state": {"input": {"filePath": "D:/clientes/acme/clave.py"}, "output": "x" * 90}}),
+                    "2026-12-25T01:00:02Z",
+                ),
+            )
+            c.execute(
+                "INSERT INTO session_part VALUES (?, ?, ?, ?, ?);",
+                (
+                    "ses-1",
+                    3,
+                    "tool",
+                    json.dumps({"tool": "shell", "state": {"input": {"command": "pytest tests/test_a.py"}, "output": "1 passed"}}),
+                    "2026-12-25T01:00:03Z",
+                ),
+            )
+            c.execute("INSERT INTO credential VALUES ('k1', 'secreto-no-copiar');")
+            c.commit()
+            c.close()
+
+            # 1. Adaptador OpenCode + privacy_strict
+            aud_db = root / "aud_oc.db"
+            res = indexar_transcripts(
+                dir_brain=oc_db,
+                ruta_db=aud_db,
+                origen="opencode",
+                privacy_strict=True,
+                sal_privacidad="sal-oc",
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["origen"], "opencode")
+            self.assertEqual(res["conversaciones"], 1)
+            self.assertEqual(res["input_tokens_real"], 300)
+            self.assertEqual(res["output_tokens_real"], 40)
+            self.assertEqual(res["cache_read_tokens_real"], 1200)
+
+            rep = generar_informe_compacto(aud_db)
+            self.assertTrue(rep["privacy_strict"])
+            self.assertEqual(rep["origenes"], ["opencode"])
+            self.assertNotIn("clave.py", json.dumps(rep))
+            self.assertNotIn("acme", json.dumps(rep).lower())
+
+            # 2. Almacen crudo con excluir_sensibles=True omite tabla credential
+            raw_db = root / "raw.db"
+            rc = sqlite3.connect(str(raw_db))
+            inicializar_almacen_crudo(rc)
+            ingestar_archivo(rc, "opencode", oc_db, excluir_sensibles=True)
+            rc.commit()
+            creds = rc.execute("SELECT COUNT(*) FROM eventos_crudos WHERE tabla_o_seccion='credential';").fetchone()[0]
+            ses = rc.execute("SELECT COUNT(*) FROM eventos_crudos WHERE tabla_o_seccion='session_v2';").fetchone()[0]
+            rc.close()
+            self.assertEqual(creds, 0)
+            self.assertEqual(ses, 1)
+
+    def test_informe_ahorro_estimado_por_nodo(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            brain = Path(tmp) / "brain"
+            log_dir = brain / "conv-ahorro" / ".system_generated" / "logs"
+            log_dir.mkdir(parents=True)
+            evs = [
+                {"type": "USER_INPUT", "created_at": "2026-12-25T02:00:00Z", "content": "<USER_REQUEST>Prueba</USER_REQUEST>"},
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "created_at": "2026-12-25T02:00:01Z",
+                    "model": "gemini-test",
+                    "input_tokens": 100,
+                    "output_tokens": 20,
+                    "cache_read_tokens": 500,
+                    "tool_calls": [
+                        {"name": "read_file", "arguments": {"Path": "D:/repo/a.py"}},
+                        {"name": "read_file", "arguments": {"Path": "D:/repo/a.py"}},
+                        {"name": "manage_task", "arguments": {"Action": "status"}},
+                        {"name": "run_command", "arguments": {"CommandLine": "python -m unittest discover -s tests"}},
+                    ],
+                },
+                {"type": "GENERIC", "created_at": "2026-12-25T02:00:02Z", "content": "x" * 2000},
+                {"type": "GENERIC", "created_at": "2026-12-25T02:00:03Z", "content": "x" * 2000},
+                {"type": "GENERIC", "created_at": "2026-12-25T02:00:04Z", "content": "running"},
+                {"type": "GENERIC", "created_at": "2026-12-25T02:00:05Z", "content": "t" * 2400},
+            ]
+            (log_dir / "transcript.jsonl").write_text("\n".join(json.dumps(e) for e in evs), encoding="utf-8")
+            db = Path(tmp) / "aud.db"
+            indexar_transcripts(dir_brain=brain, ruta_db=db, privacy_strict=True, sal_privacidad="s")
+            rep = generar_informe_compacto(db)
+            ah = rep["ahorro_estimado"]
+            self.assertEqual(ah["relecturas_evitables"], 1)
+            self.assertEqual(ah["pct_relecturas"], 50.0)
+            self.assertEqual(ah["polling_evitable"], 1)
+            self.assertGreater(ah["tokens_evitables_est"], 0)
+            self.assertIn("fs.read", ah["por_nodo"])
+            self.assertIn("test.verify", ah["por_nodo"])
+            self.assertIn("job.inbox", ah["por_nodo"])
+
+    def test_almacen_crudo_multiformato_e_idempotente(self) -> None:
+        import sqlite3
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db_cruda = root / "almacen_crudo.db"
+
+            # 1. JSONL de Antigravity
+            jl = root / "transcript.jsonl"
+            jl.write_text(
+                json.dumps(
+                    {
+                        "type": "PLANNER_RESPONSE",
+                        "created_at": "2026-12-25T00:00:00Z",
+                        "model": "gemini-test",
+                        "input_tokens": 55,
+                        "output_tokens": 12,
+                        "cache_read_tokens": 200,
+                        "extra_campo": "valor_crudo_preservado",
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            # 2. JSON array
+            js_arr = root / "mensajes.json"
+            js_arr.write_text(json.dumps([{"role": "user", "text": "hola"}]), encoding="utf-8")
+
+            # 3. Log plano
+            lg = root / "app.log"
+            lg.write_text("INFO linea 1\nERROR linea 2\n", encoding="utf-8")
+
+            # 4. SQLite externo
+            ext_db = root / "externa.db"
+            c_ext = sqlite3.connect(str(ext_db))
+            c_ext.execute("CREATE TABLE session (id TEXT PRIMARY KEY, modelID TEXT, input_tokens INTEGER);")
+            c_ext.execute("INSERT INTO session VALUES ('s1', 'modelo-x', 99);")
+            c_ext.commit()
+            c_ext.close()
+
+            conn = sqlite3.connect(str(db_cruda))
+            inicializar_almacen_crudo(conn)
+            r1 = ingestar_archivo(conn, "antigravity", jl)
+            r2 = ingestar_archivo(conn, "deepseek_harness", js_arr)
+            r3 = ingestar_archivo(conn, "opencode", lg)
+            r4 = ingestar_archivo(conn, "opencode", ext_db)
+            conn.commit()
+
+            self.assertEqual(r1["insertados"], 1)
+            self.assertEqual(r2["insertados"], 1)
+            self.assertEqual(r3["insertados"], 2)
+            self.assertEqual(r4["insertados"], 1)
+
+            # Re-ingesta idempotente (sin duplicar)
+            r1_dup = ingestar_archivo(conn, "antigravity", jl)
+            r4_dup = ingestar_archivo(conn, "opencode", ext_db)
+            self.assertTrue(r1_dup.get("sin_cambios"))
+            self.assertTrue(r4_dup.get("sin_cambios"))
+
+            # Verificar preservacion de payload crudo y DDL
+            ev = conn.execute(
+                "SELECT modelo, input_tokens, cache_read_tokens, payload_crudo FROM eventos_crudos WHERE agente='antigravity';"
+            ).fetchone()
+            self.assertEqual(ev[0], "gemini-test")
+            self.assertEqual(ev[1], 55)
+            self.assertEqual(ev[2], 200)
+            self.assertIn("valor_crudo_preservado", ev[3])
+
+            ddl = conn.execute(
+                "SELECT nombre_objeto, sql_ddl, filas_estimadas FROM esquemas_sqlite WHERE nombre_objeto='session';"
+            ).fetchone()
+            self.assertEqual(ddl[0], "session")
+            self.assertIn("CREATE TABLE session", ddl[1])
+            self.assertEqual(ddl[2], 1)
+            conn.close()
+
+            resumen = resumen_almacen_crudo(db_cruda)
+            self.assertTrue(resumen["ok"])
+            self.assertEqual(resumen["total_eventos_crudos"], 5)
+            self.assertEqual(resumen["total_objetos_esquema"], 1)
+
+    def test_configuracion_y_registro_dependencias(self) -> None:
+        self.assertEqual(DEPENDENCIAS_EXTERNAS_OBLIGATORIAS, ())
+        self.assertIn("configuracion", MODULOS_INTERNOS)
+        self.assertIn("dependencias", MODULOS_INTERNOS)
+        self.assertIn("almacen_crudo", MODULOS_INTERNOS)
+        dep = verificar_dependencias()
+        self.assertTrue(dep["ok"])
+        self.assertEqual(dep["dependencias_obligatorias"], [])
+        self.assertIn("gtm", dep["opcionales"])
+        self.assertEqual(len(sha256_texto("prueba")), 64)
+        self.assertTrue(callable(abrir_sqlite_ro))
+
+    def test_json_reparador_y_esquema(self) -> None:
+        raw = "Claro, aqui tienes:\n```json\n// comentario\n{'a': True, 'b': None,}\n```"
+        res = reparar_json(raw)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["reparado"])
+        self.assertEqual(res["data"], {"a": True, "b": None})
+        self.assertIn("fence_md", res["cambios"])
+        self.assertIn("coma_colgante", res["cambios"])
+
+        bad = reparar_json("{clave_rota:::")
+        self.assertFalse(bad["ok"])
+        self.assertIn("sugerencia", bad)
+
+        ok_esq = validar_esquema({"path": "x.py"}, requeridos=("path",), defaults={"limit": 10})
+        self.assertTrue(ok_esq["ok"])
+        self.assertEqual(ok_esq["data"]["limit"], 10)
+        err_esq = validar_esquema({}, requeridos=("path",))
+        self.assertFalse(err_esq["ok"])
+
+    def test_arbol_motor_etag_tree_y_telemetria(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            f = root / "demo.py"
+            f.write_text("line1\nline2\nline3\n", encoding="utf-8")
+            (root / "node_modules").mkdir()
+            (root / "node_modules" / "ruido.js").write_text("x", encoding="utf-8")
+
+            motor = MotorArbolHibrido()
+            self.assertIn("git.gtm", motor.listar_nodos())
+            self.assertIn("fs.read", motor.listar_nodos())
+
+            # Entrada JSON reparada automaticamente + primera lectura
+            r1 = motor.ejecutar("fs.read", "```json\n{'path': " + repr(str(f)) + ", 'start': 1, 'end': 2,}\n```")
+            self.assertTrue(r1["ok"])
+            self.assertFalse(r1["sin_cambios"])
+            self.assertEqual(r1["contenido"], "line1\nline2")
+            self.assertIn("json_reparado", r1)
+
+            # Segunda lectura sin cambios -> cache hit ETag
+            r2 = motor.ejecutar("fs.read", {"path": str(f), "start": 1, "end": 2})
+            self.assertTrue(r2["ok"])
+            self.assertTrue(r2["sin_cambios"])
+            self.assertEqual(r2["etag"], r1["etag"])
+
+            # Modificar archivo -> invalida ETag
+            f.write_text("line1_mod\nline2\nline3\n", encoding="utf-8")
+            r3 = motor.ejecutar("fs.read", {"path": str(f), "start": 1, "end": 2, "etag": r1["etag"]})
+            self.assertTrue(r3["ok"])
+            self.assertFalse(r3["sin_cambios"])
+            self.assertEqual(r3["contenido"], "line1_mod\nline2")
+
+            # fs.tree ignora node_modules
+            tr = listar_arbol_compacto(root, max_depth=3, limite=20)
+            self.assertTrue(tr["ok"])
+            self.assertEqual(tr["items"], ["demo.py"])
+
+            # Telemetria por nodo
+            tel = motor.telemetria()
+            self.assertEqual(tel["fs.read"]["llamadas"], 3)
+            self.assertEqual(tel["fs.read"]["cache_hits"], 1)
+
+            # git.gtm valida args como lista
+            bad_git = motor.ejecutar("git.gtm", {"args": "status"})
+            self.assertFalse(bad_git["ok"])
+
+    def test_jobs_sync_202_bandeja_y_timeout(self) -> None:
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            gestor = GestorJobs(dir_jobs=Path(tmp) / "jobs")
+
+            # 1. Tarea rapida -> 200 OK
+            r_fast = gestor.ejecutar_o_encolar(
+                lambda: {"ok": True, "resumen": "8 OK"},
+                nodo="test.verify",
+                conversation_id="c1",
+                etiqueta_prompt="verificar_tests",
+                sync_wait_ms=1000,
+                timeout_s=5,
+            )
+            self.assertEqual(r_fast["http_status"], 200)
+            self.assertTrue(r_fast["ok"])
+            self.assertEqual(r_fast["resumen"], "8 OK")
+
+            # 2. Tarea lenta -> 202 Accepted + FINALIZAR_TURNO + bandeja coalesced
+            avisos = []
+            r_slow = gestor.ejecutar_o_encolar(
+                lambda: (time.sleep(0.15) or {"ok": True, "resumen": "ingesta_lista"}),
+                nodo="audit.report",
+                conversation_id="c1",
+                etiqueta_prompt="ingesta_opencode",
+                sync_wait_ms=30,
+                timeout_s=5,
+                on_finish=avisos.append,
+            )
+            self.assertEqual(r_slow["http_status"], 202)
+            self.assertEqual(r_slow["estado"], "asincrono_no_bloqueante")
+            self.assertEqual(r_slow["accion_agente"], "FINALIZAR_TURNO")
+            self.assertFalse(r_slow["polling_permitido"])
+            self.assertEqual(r_slow["etiqueta_prompt"], "ingesta_opencode")
+
+            time.sleep(0.35)
+            job_disk = gestor.obtener_job(r_slow["job_id"])
+            self.assertIsNotNone(job_disk)
+            self.assertEqual(job_disk["estado"], "ok")
+            self.assertEqual(len(avisos), 1)
+            self.assertIn(r_slow["job_id"], formatear_prompt_retorno(job_disk))
+            self.assertIn("correlacion: ingesta_opencode", formatear_prompt_retorno(job_disk))
+
+            bandeja = gestor.recoger_bandeja(conversation_id="c1", limpiar=True)
+            self.assertEqual(bandeja["total"], 1)
+            self.assertIn(r_slow["job_id"], bandeja["prompt_consolidado"])
+            self.assertEqual(gestor.recoger_bandeja(conversation_id="c1")["total"], 0)
+
+            # 3. Timeout duro (max_reintentos=0)
+            r_to = gestor.ejecutar_o_encolar(
+                lambda: (time.sleep(1.5) or {"ok": True}),
+                nodo="test.verify",
+                conversation_id="c2",
+                etiqueta_prompt="tarea_colgada",
+                sync_wait_ms=20,
+                timeout_s=1,
+            )
+            self.assertEqual(r_to["http_status"], 202)
+            time.sleep(1.25)
+            job_to = gestor.obtener_job(r_to["job_id"])
+            self.assertEqual(job_to["estado"], "timeout")
+            self.assertEqual(job_to["max_reintentos"], 0)
 
     def test_api_health(self) -> None:
         srv = crear_servidor_api(host="127.0.0.1", port=0)

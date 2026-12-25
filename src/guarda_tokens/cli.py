@@ -9,8 +9,14 @@ import argparse
 import json
 from typing import Optional
 
+from guarda_tokens.adaptadores import listar_adaptadores
 from guarda_tokens.api import iniciar_servidor_api
+from guarda_tokens.arbol_motor import MotorArbolHibrido, listar_arbol_compacto
 from guarda_tokens.auditor import generar_informe_compacto, indexar_transcripts
+from guarda_tokens.configuracion import API_HOST_DEFECTO, API_PORT_DEFECTO
+from guarda_tokens.dependencias import verificar_dependencias
+from guarda_tokens.jobs import GestorJobs
+from guarda_tokens.json_reparador import reparar_json
 from guarda_tokens.herramientas_ahorro import (
     buscar_json,
     consulta_sqlite_compacta,
@@ -56,14 +62,59 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_aud.add_argument("--brain-dir", default=None)
     p_aud.add_argument("--db-path", default=None)
     p_aud.add_argument("--project", default=None)
+    p_aud.add_argument(
+        "--source",
+        default="antigravity",
+        choices=["antigravity", "opencode", "claude_code"],
+        help="Adaptador de origen de sesiones locales.",
+    )
+    p_aud.add_argument(
+        "--privacy-strict",
+        action="store_true",
+        help="No guarda prompt_texto, comando_o_ruta ni resumen; usa hashes locales.",
+    )
+    p_aud.add_argument(
+        "--salt",
+        default=None,
+        help="Sal opcional para hashes locales en modo estricto.",
+    )
+    p_aud.add_argument(
+        "--list-sources",
+        action="store_true",
+        help="Lista los adaptadores registrados y su estado de implementacion.",
+    )
 
     p_rep = sub.add_parser("report", help="Muestra informe compacto de fugas de tokens desde SQLite.")
     p_rep.add_argument("--db-path", default=None)
     p_rep.add_argument("--limit", type=int, default=12)
 
     p_srv = sub.add_parser("serve", help="Inicia la API HTTP JSON local de Guarda Tokens.")
-    p_srv.add_argument("--host", default="127.0.0.1")
-    p_srv.add_argument("--port", type=int, default=8787)
+    p_srv.add_argument("--host", default=API_HOST_DEFECTO)
+    p_srv.add_argument("--port", type=int, default=API_PORT_DEFECTO)
+
+    p_fmt = sub.add_parser("format-json", help="Repara y valida JSON casi valido de forma determinista.")
+    p_fmt.add_argument("texto")
+
+    p_node = sub.add_parser("node", help="Ejecuta un nodo del arbol hibrido de Guarda Tokens.")
+    p_node.add_argument("nodo")
+    p_node.add_argument("payload", nargs="?", default="{}")
+
+    p_read = sub.add_parser("read", help="Lee un rango de archivo con soporte de cache ETag.")
+    p_read.add_argument("path")
+    p_read.add_argument("--start", type=int, default=1)
+    p_read.add_argument("--end", type=int, default=200)
+    p_read.add_argument("--etag", default=None)
+
+    p_tree = sub.add_parser("tree", help="Arbol compacto de archivos omitiendo ruido.")
+    p_tree.add_argument("dir", nargs="?", default=".")
+    p_tree.add_argument("--depth", type=int, default=3)
+    p_tree.add_argument("--limit", type=int, default=80)
+
+    p_inbox = sub.add_parser("job-inbox", help="Recoge notificaciones consolidadas de jobs terminados.")
+    p_inbox.add_argument("--conversation-id", default=None)
+    p_inbox.add_argument("--clean", action="store_true")
+
+    sub.add_parser("deps", help="Verifica el registro canonico de dependencias.")
 
     args = parser.parse_args(argv)
     if args.cmd == "symbols":
@@ -83,9 +134,37 @@ def main(argv: Optional[list[str]] = None) -> int:
     elif args.cmd == "sql":
         res = consulta_sqlite_compacta(args.db_path, args.query, limite=args.limit)
     elif args.cmd == "audit":
-        res = indexar_transcripts(dir_brain=args.brain_dir, ruta_db=args.db_path, filtro_proyecto=args.project)
+        if args.list_sources:
+            res = {"ok": True, "adaptadores": listar_adaptadores()}
+        else:
+            try:
+                res = indexar_transcripts(
+                    dir_brain=args.brain_dir,
+                    ruta_db=args.db_path,
+                    filtro_proyecto=args.project,
+                    privacy_strict=args.privacy_strict,
+                    origen=args.source,
+                    sal_privacidad=args.salt,
+                )
+            except (NotImplementedError, ValueError) as exc:
+                res = {"ok": False, "error": str(exc)}
     elif args.cmd == "report":
         res = generar_informe_compacto(args.db_path, limite=args.limit)
+    elif args.cmd == "format-json":
+        res = reparar_json(args.texto)
+    elif args.cmd == "node":
+        res = MotorArbolHibrido().ejecutar(args.nodo, args.payload)
+    elif args.cmd == "read":
+        res = MotorArbolHibrido().ejecutar(
+            "fs.read",
+            {"path": args.path, "start": args.start, "end": args.end, "etag": args.etag},
+        )
+    elif args.cmd == "tree":
+        res = listar_arbol_compacto(args.dir, max_depth=args.depth, limite=args.limit)
+    elif args.cmd == "job-inbox":
+        res = GestorJobs().recoger_bandeja(conversation_id=args.conversation_id, limpiar=args.clean)
+    elif args.cmd == "deps":
+        res = verificar_dependencias()
     elif args.cmd == "serve":
         iniciar_servidor_api(host=args.host, port=args.port)
         return 0

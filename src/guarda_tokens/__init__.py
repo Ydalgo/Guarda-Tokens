@@ -3,4 +3,4 @@
 
 """Guarda Tokens (`gt`): ahorro real de tokens y auditoria para agentes de programacion."""
 
-__version__ = "0.1.0"
+__version__ = "1.0.0"

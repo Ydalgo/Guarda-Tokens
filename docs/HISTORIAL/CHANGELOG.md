@@ -1,5 +1,47 @@
 # Historial de Cambios (CHANGELOG) — Guarda Tokens
 
+## [1.0.0] — 2026-12-25
+
+### Fase 4: metricas de ahorro por nodo y cierre de hoja de ruta
+- Anadida estimacion conservadora de ahorro en [`src/guarda_tokens/auditor.py`](../../src/guarda_tokens/auditor.py) (`_estimar_ahorro` → campo `ahorro_estimado` en `gt report` / `GET /api/report`), cuantificando `relecturas_evitables`, `pct_relecturas`, `polling_evitable`, `chars_evitables_est`, `tokens_evitables_est` y desglose `por_nodo` (`fs.read`, `test.verify`, `code.search`, `log.summary`, `fs.tree`, `git.gtm`, `job.inbox`).
+- Actualizada [`tests/test_guarda_tokens.py`](../../tests/test_guarda_tokens.py): **14/14 pruebas OK** en `3.261s`.
+- Auditoria final de portabilidad y DRY: sincronizado `version = "1.0.0"` en [`pyproject.toml`](../../pyproject.toml), eliminada la lista duplicada `IGNORAR_DIRS` en [`herramientas_ahorro.py`](../../src/guarda_tokens/herramientas_ahorro.py) (reutiliza `DIR_EXCLUIR` de `configuracion.py`), reutilizado `ahora_utc_iso()` en [`herramientas/ingestar_crudo.py`](../../herramientas/ingestar_crudo.py), y anadidos `plataforma`/`python_minimo` en `gt deps` ([`dependencias.py`](../../src/guarda_tokens/dependencias.py)).
+- Completadas las Fases 0 a 4 en [`docs/ROADMAP.md`](../ROADMAP.md).
+
+## [0.5.0] — 2026-12-25
+
+### Fase 3: adaptador real de OpenCode y exclusion de tablas sensibles
+- Implementado `AdaptadorOpenCode` real en [`src/guarda_tokens/adaptadores.py`](../../src/guarda_tokens/adaptadores.py) (`implementado = True`), leyendo `session_v2` y `session_part` en solo lectura (`abrir_sqlite_ro`), mapeando `shell`→`run_command`, `read`→`read_file`, `edit`→`edit_file`, `write`→`write_file` y asignando tokens de sesion sin duplicarlos.
+- Anadido `TABLAS_SENSIBLES_DEFECTO` en [`src/guarda_tokens/configuracion.py`](../../src/guarda_tokens/configuracion.py), soporte `excluir_sensibles=True` en [`src/guarda_tokens/almacen_crudo.py`](../../src/guarda_tokens/almacen_crudo.py) y flag `--excluir-sensibles` en [`herramientas/ingestar_crudo.py`](../../herramientas/ingestar_crudo.py).
+- Pruebas unitarias ampliadas en [`tests/test_guarda_tokens.py`](../../tests/test_guarda_tokens.py): **13/13 OK** en `2.885s`.
+
+## [0.4.0] — 2026-12-25
+
+### Fase 2: protocolo de comunicacion no bloqueante (`job.*`)
+- Creado [`src/guarda_tokens/jobs.py`](../../src/guarda_tokens/jobs.py) (`GestorJobs`, `formatear_prompt_retorno`) con persistencia en `datos/jobs/<job_id>.json`, `sync_wait_ms`, `timeout_s` duro (`max_reintentos: 0`), contrato `202 Accepted` (`accion_agente: "FINALIZAR_TURNO"`, `polling_permitido: false`), correlacion por `job_id` + `etiqueta_prompt` y bandeja coalesced (`datos/jobs/bandeja/`).
+- Conectado en [`dependencias.py`](../../src/guarda_tokens/dependencias.py), [`arbol_motor.py`](../../src/guarda_tokens/arbol_motor.py) (`job.inbox`), [`api.py`](../../src/guarda_tokens/api.py) (`POST /api/job`, `GET /api/jobs/inbox`) y [`cli.py`](../../src/guarda_tokens/cli.py) (`gt job-inbox`).
+- Pruebas unitarias ampliadas en [`tests/test_guarda_tokens.py`](../../tests/test_guarda_tokens.py): **12/12 OK** en `2.711s`.
+
+## [0.3.0] — 2026-12-25
+
+### Fase 1: formateador JSON y motor en arbol hibrido
+- Creado [`src/guarda_tokens/json_reparador.py`](../../src/guarda_tokens/json_reparador.py) (`reparar_json`, `validar_esquema`) para reparar bloques markdown, texto envolvente, comentarios, comas colgantes y literales Python con errores accionables de 1 linea.
+- Creado [`src/guarda_tokens/arbol_motor.py`](../../src/guarda_tokens/arbol_motor.py) (`MotorArbolHibrido`, `listar_arbol_compacto`) con nodos `fs.read` (cache ETag/SHA-256), `fs.tree`, `code.symbols`, `code.search`, `test.verify`, `log.summary`, `data.sql`, `git.gtm` (delegado a `gtm`), `audit.report` y `deps.check`, mas telemetria por nodo.
+- Actualizados [`src/guarda_tokens/dependencias.py`](../../src/guarda_tokens/dependencias.py), [`src/guarda_tokens/cli.py`](../../src/guarda_tokens/cli.py) (`format-json`, `node`, `read`, `tree`, `deps`) y [`src/guarda_tokens/api.py`](../../src/guarda_tokens/api.py) (`GET /api/nodes`, `GET /api/telemetry`, `POST /api/node`, `POST /api/format-json`).
+- Pruebas unitarias ampliadas en [`tests/test_guarda_tokens.py`](../../tests/test_guarda_tokens.py): **11/11 OK** en `1.070s`.
+
+## [0.2.0] — 2026-12-24
+
+### Privacidad estricta y base de adaptadores multi-agente
+- Saneamiento arquitectonico (DRY, KISS, YAGNI): creados [`src/guarda_tokens/configuracion.py`](../../src/guarda_tokens/configuracion.py) (fuente unica de constantes, rutas, overrides `GT_*` y utilidades puras `sha256_texto`, `sha256_archivo`, `abrir_sqlite_ro`, `ahora_utc_iso`) y [`src/guarda_tokens/dependencias.py`](../../src/guarda_tokens/dependencias.py) (registro canonico de modulos internos y delegacion opcional a `gtm` y `node`). Refactorizados `adaptadores.py`, `auditor.py`, `almacen_crudo.py`, `herramientas_ahorro.py`, `api.py`, `cli.py` y `escanear_agentes_locales.py` para reutilizarlos. Sincronizado `__version__ = "0.2.0"`.
+- Creado [`src/guarda_tokens/almacen_crudo.py`](../../src/guarda_tokens/almacen_crudo.py) y [`herramientas/ingestar_crudo.py`](../../herramientas/ingestar_crudo.py) para ingestar en `datos/almacen_crudo.db` (ignorado en Git) todo el crudo original de `.jsonl`, `.json`, `.log`, `.db`, `.sqlite` y `.sqlite3` con deduplicacion SHA-256, captura de DDL (`esquemas_sqlite`) y apertura estricta de solo lectura sobre las fuentes externas.
+- Anadido `*.salt` a [`.gitignore`](../../.gitignore).
+- Creado [`herramientas/escanear_agentes_locales.py`](../../herramientas/escanear_agentes_locales.py) para detectar por solo metadatos (sin leer prompts ni credenciales) 13 agentes/harnesses locales conocidos (`antigravity`, `opencode`, `claude_code`, `codex`, `deepseek_harness`, `comet`, `gemini_cli`, `cursor`, `windsurf`, `cline_roo`, `continue_dev`, `aider`, `copilot_cli`), incluyendo rutas Windows Desktop / MSIX (`LOCALAPPDATA/Claude*`, `LOCALAPPDATA/Packages/Claude_*`, `APPDATA/@deepseek-ai`, `APPDATA/ai.opencode.desktop`, `rune-opencode.stable`, `co.anomaly.opencode`).
+- Creado [`src/guarda_tokens/adaptadores.py`](../../src/guarda_tokens/adaptadores.py) con el esquema comun (`EventoNormalizado`, `SesionNormalizada`, `AdaptadorTranscript`), el adaptador real `AdaptadorAntigravity` y las interfaces preparadas `AdaptadorOpenCode` y `AdaptadorClaudeCode`.
+- Actualizado [`src/guarda_tokens/auditor.py`](../../src/guarda_tokens/auditor.py) con modo `privacy_strict=True`: omite `prompt_texto`, `comando_o_ruta` y `resumen`, sustituye `conversation_id` y nombres de archivo por hashes SHA-256 cortos con sal local, sanitiza categorias con nombre de archivo (p. ej. `search:.py`) y registra `metadatos_auditoria` y `origen`.
+- Actualizados [`src/guarda_tokens/cli.py`](../../src/guarda_tokens/cli.py) (`--privacy-strict`, `--source`, `--salt`, `--list-sources`) y [`src/guarda_tokens/api.py`](../../src/guarda_tokens/api.py) (`privacy_strict`, `source`, `salt` en `POST /api/audit`).
+- Anadidas pruebas unitarias para modo estricto y registro de adaptadores en [`tests/test_guarda_tokens.py`](../../tests/test_guarda_tokens.py) (7/7 OK).
+
 ## [0.1.0] — 2026-12-24
 
 ### Inicializacion del proyecto

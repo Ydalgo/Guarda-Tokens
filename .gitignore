@@ -19,6 +19,7 @@ build/
 *.sqlite3
 *.log
 *.jsonl
+*.salt
 
 # Secretos y entorno
 .env
