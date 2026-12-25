@@ -2,6 +2,11 @@
 
 ## [Sin publicar]
 
+### `gt search --group`, cache ETag en `gt symbols` y baseline real en `search`/`tree`
+- [`src/guarda_tokens/herramientas_ahorro.py`](../../src/guarda_tokens/herramientas_ahorro.py): `buscar_json()` admite `agrupado=True` (`--group` en `gt search`, `group: true` en `code.search`) para agrupar coincidencias por archivo (`por_archivo: {"ruta": [[linea, texto], ...]}`) y `metricas` para medir baseline real de lineas completas.
+- [`src/guarda_tokens/arbol_motor.py`](../../src/guarda_tokens/arbol_motor.py) y [`src/guarda_tokens/cli.py`](../../src/guarda_tokens/cli.py): `code.symbols` (`gt symbols --etag --fresh`) reutiliza `cache_etag_lecturas`, y `listar_arbol_compacto()` (`gt tree`) reporta `bytes_baseline` real via `metricas`.
+- Anadida prueba `test_search_agrupado_symbols_etag_y_baseline_tree` en [`tests/test_guarda_tokens.py`](../../tests/test_guarda_tokens.py).
+
 ### Cache ETag persistente en CLI y cruce offline `gt audit` -> paralelismo
 - Anadida tabla `cache_etag_lecturas` (`clave_hash` SHA-256 -> `etag`, sin rutas ni contenidos) y helpers `leer_etag_cache()` / `guardar_etag_cache()` en [`src/guarda_tokens/estadisticas.py`](../../src/guarda_tokens/estadisticas.py).
 - Conectada en [`src/guarda_tokens/arbol_motor.py`](../../src/guarda_tokens/arbol_motor.py) (`fs.read`) con opcion `--fresh` en [`src/guarda_tokens/cli.py`](../../src/guarda_tokens/cli.py) para obtener `sin_cambios: true` entre llamadas CLI incluso sin pasar `--etag`.

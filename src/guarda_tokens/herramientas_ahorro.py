@@ -60,6 +60,8 @@ def buscar_json(
     limite: int = 25,
     extensiones: Optional[list[str]] = None,
     ignorar_mayusculas: bool = True,
+    agrupado: bool = False,
+    metricas: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Buscador rapido tipo ripgrep en Python puro con salida JSON compacta."""
     raiz = Path(directorio)
@@ -73,6 +75,8 @@ def buscar_json(
     exts = {e.lower() if e.startswith(".") else f".{e.lower()}" for e in (extensiones or [])}
 
     hits: list[dict[str, Any]] = []
+    por_archivo: dict[str, list[list[Any]]] = {}
+    bytes_brutos = 0
     archivos = [raiz] if raiz.is_file() else sorted(raiz.rglob("*"))
     truncado = False
     for f in archivos:
@@ -89,12 +93,23 @@ def buscar_json(
         for idx, linea in enumerate(texto.splitlines(), start=1):
             if rx.search(linea):
                 rel = str(f.relative_to(raiz)) if raiz.is_dir() else f.name
-                hits.append({"archivo": rel, "linea": idx, "texto": linea.strip()[:160]})
+                bytes_brutos += len(f"{rel}:{idx}:{linea}\n".encode("utf-8", errors="replace"))
+                recortada = linea.strip()[:160]
+                if agrupado:
+                    por_archivo.setdefault(rel, []).append([idx, recortada])
+                hits.append({"archivo": rel, "linea": idx, "texto": recortada})
                 if len(hits) >= max(1, int(limite)):
                     truncado = True
                     break
         if truncado:
             break
+
+    if metricas is not None:
+        metricas["bytes_baseline"] = bytes_brutos
+        metricas["tipo_medicion"] = "real" if bytes_brutos > 0 else "solo_salida"
+
+    if agrupado:
+        return {"ok": True, "total": len(hits), "truncado": truncado, "por_archivo": por_archivo}
     return {"ok": True, "total": len(hits), "truncado": truncado, "hits": hits}
 
 

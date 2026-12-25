@@ -1379,6 +1379,53 @@ class TestGuardaTokens(unittest.TestCase):
                 self.assertEqual(par["jobs_confirmados"], 1)
                 self.assertEqual(par["tiempo_paralelo_confirmado_ms"], 15000)
 
+    def test_search_agrupado_symbols_etag_y_baseline_tree(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stats_db = root / "stats.db"
+            f = root / "largo.py"
+            f.write_text(
+                "def alpha():\n    # marcador " + ("x" * 200) + "\n    return 1\n"
+                "def beta():\n    # marcador dos\n    return 2\n",
+                encoding="utf-8",
+            )
+            # 1. buscar_json agrupado + baseline real
+            m_search: dict[str, object] = {}
+            res_grp = buscar_json(root, "marcador", agrupado=True, metricas=m_search)
+            self.assertTrue(res_grp["ok"])
+            self.assertEqual(res_grp["total"], 2)
+            self.assertIn("largo.py", res_grp["por_archivo"])
+            self.assertEqual(len(res_grp["por_archivo"]["largo.py"]), 2)
+            self.assertEqual(m_search["tipo_medicion"], "real")
+            self.assertGreater(int(m_search["bytes_baseline"]), 200)
+
+            # 2. listar_arbol_compacto con baseline real
+            m_tree: dict[str, object] = {}
+            tr = listar_arbol_compacto(root, metricas=m_tree)
+            self.assertTrue(tr["ok"])
+            self.assertEqual(m_tree["tipo_medicion"], "real")
+            self.assertGreater(int(m_tree["bytes_baseline"]), 0)
+
+            # 3. Cache ETag persistente para code.symbols
+            with patch.dict(
+                os.environ,
+                {"GT_STATS_DB": str(stats_db), "GT_STATS_ENABLED": "1"},
+                clear=False,
+            ):
+                s1 = MotorArbolHibrido().ejecutar("code.symbols", {"path": str(f)})
+                self.assertTrue(s1["ok"])
+                self.assertFalse(s1["sin_cambios"])
+                self.assertTrue(s1.get("etag"))
+
+                s2 = MotorArbolHibrido().ejecutar("code.symbols", {"path": str(f)})
+                self.assertTrue(s2["ok"])
+                self.assertTrue(s2["sin_cambios"])
+
+                s3 = MotorArbolHibrido().ejecutar("code.symbols", {"path": str(f), "fresh": True})
+                self.assertTrue(s3["ok"])
+                self.assertFalse(s3["sin_cambios"])
+                self.assertEqual(s3["total"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

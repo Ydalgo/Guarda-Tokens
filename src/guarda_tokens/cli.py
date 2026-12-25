@@ -80,14 +80,17 @@ def main(argv: Optional[list[str]] = None) -> int:
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_sym = sub.add_parser("symbols", help="Mapa AST/regex compacto de simbolos y lineas.")
+    p_sym = sub.add_parser("symbols", help="Mapa AST/regex compacto de simbolos y lineas (con cache ETag).")
     p_sym.add_argument("path")
+    p_sym.add_argument("--etag", default=None)
+    p_sym.add_argument("--fresh", action="store_true", help="Ignora la cache ETag persistente.")
 
     p_search = sub.add_parser("search", help="Busqueda rapida con salida JSON compacta.")
     p_search.add_argument("dir")
     p_search.add_argument("pattern")
     p_search.add_argument("--limit", type=int, default=25)
     p_search.add_argument("--ext", action="append", default=None)
+    p_search.add_argument("--group", action="store_true", help="Agrupa coincidencias por archivo para ahorrar tokens.")
 
     p_log = sub.add_parser("log", help="Resumen compacto de un archivo de log.")
     p_log.add_argument("path")
@@ -244,27 +247,29 @@ def main(argv: Optional[list[str]] = None) -> int:
     args = parser.parse_args(argv)
     t0 = time.perf_counter()
     if args.cmd == "symbols":
-        res = mapa_simbolos(args.path)
-        b_sal = bytes_json_salida(res)
-        b_base, tipo_med, obj_hash = estimar_baseline_archivo("code.symbols", args.path, b_sal)
-        registrar_evento_ahorro(
+        res = MotorArbolHibrido().ejecutar(
             "code.symbols",
+            {"path": args.path, "etag": args.etag, "fresh": args.fresh},
             origen="cli",
-            ok=bool(res.get("ok", True)),
-            duracion_ms=int((time.perf_counter() - t0) * 1000),
-            bytes_salida=b_sal,
-            bytes_baseline=b_base,
-            tipo_medicion=tipo_med,
-            objetivo_hash=obj_hash,
         )
     elif args.cmd == "search":
-        res = buscar_json(args.dir, args.pattern, limite=args.limit, extensiones=args.ext)
+        metricas_s: dict[str, Any] = {}
+        res = buscar_json(
+            args.dir,
+            args.pattern,
+            limite=args.limit,
+            extensiones=args.ext,
+            agrupado=args.group,
+            metricas=metricas_s,
+        )
         registrar_evento_ahorro(
             "code.search",
             origen="cli",
             ok=bool(res.get("ok", True)),
             duracion_ms=int((time.perf_counter() - t0) * 1000),
             bytes_salida=bytes_json_salida(res),
+            bytes_baseline=metricas_s.get("bytes_baseline"),
+            tipo_medicion=str(metricas_s.get("tipo_medicion") or "solo_salida"),
         )
     elif args.cmd == "log":
         res = resumen_log(args.path, lineas=args.lines)
@@ -361,13 +366,18 @@ def main(argv: Optional[list[str]] = None) -> int:
             origen="cli",
         )
     elif args.cmd == "tree":
-        res = listar_arbol_compacto(args.dir, max_depth=args.depth, limite=args.limit)
+        metricas_t: dict[str, Any] = {}
+        res = listar_arbol_compacto(
+            args.dir, max_depth=args.depth, limite=args.limit, metricas=metricas_t
+        )
         registrar_evento_ahorro(
             "fs.tree",
             origen="cli",
             ok=bool(res.get("ok", True)),
             duracion_ms=int((time.perf_counter() - t0) * 1000),
             bytes_salida=bytes_json_salida(res),
+            bytes_baseline=metricas_t.get("bytes_baseline"),
+            tipo_medicion=str(metricas_t.get("tipo_medicion") or "solo_salida"),
         )
     elif args.cmd == "job-inbox":
         res = GestorJobs().recoger_bandeja(conversation_id=args.conversation_id, limpiar=args.clean)

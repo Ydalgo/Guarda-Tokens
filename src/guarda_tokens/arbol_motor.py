@@ -57,6 +57,7 @@ def listar_arbol_compacto(
     ruta: str | Path = ".",
     max_depth: int = 3,
     limite: int = 80,
+    metricas: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Devuelve un arbol compacto de directorios/archivos omitiendo ruido."""
     base = Path(ruta)
@@ -64,6 +65,7 @@ def listar_arbol_compacto(
         return {"ok": False, "error": f"No existe el directorio: {base}"}
 
     items: list[str] = []
+    bytes_brutos = 0
     truncado = False
     base_len = len(base.resolve().parts)
 
@@ -79,10 +81,16 @@ def listar_arbol_compacto(
             if len(items) >= max(1, int(limite)):
                 truncado = True
                 break
-            rel = (p_raiz / nombre).relative_to(base).as_posix()
+            completo = p_raiz / nombre
+            rel = completo.relative_to(base).as_posix()
+            bytes_brutos += len(str(completo.resolve()).encode("utf-8", errors="replace")) + 1
             items.append(rel)
         if truncado:
             break
+
+    if metricas is not None:
+        metricas["bytes_baseline"] = bytes_brutos
+        metricas["tipo_medicion"] = "real" if bytes_brutos > 0 else "solo_salida"
 
     return {
         "ok": True,
@@ -352,15 +360,42 @@ class MotorArbolHibrido:
         )
 
     def _nodo_code_symbols(self, data: dict[str, Any]) -> dict[str, Any]:
-        val = validar_esquema(data, requeridos=("path",))
-        return mapa_simbolos(val["data"]["path"]) if val["ok"] else val
-
-    def _nodo_code_search(self, data: dict[str, Any]) -> dict[str, Any]:
-        val = validar_esquema(data, requeridos=("pattern",), defaults={"dir": ".", "limit": 25, "ext": None})
+        val = validar_esquema(data, requeridos=("path",), defaults={"etag": None, "fresh": False})
         if not val["ok"]:
             return val
         d = val["data"]
-        return buscar_json(d["dir"], d["pattern"], limite=int(d["limit"]), extensiones=d.get("ext"))
+        p = Path(str(d["path"]))
+        if not p.is_file():
+            return {"ok": False, "error": f"No existe el archivo: {p}"}
+        etag_actual = sha256_archivo(p)[:16]
+        clave = f"symbols:{p.resolve()}"
+        fresh = bool(d.get("fresh"))
+        etag_prev = None if fresh else (d.get("etag") or self._cache_etag.get(clave) or leer_etag_cache(clave))
+        if etag_prev and etag_prev == etag_actual:
+            return {"ok": True, "sin_cambios": True, "etag": etag_actual, "archivo": str(p)}
+        res = mapa_simbolos(p)
+        if res.get("ok"):
+            res = {**res, "sin_cambios": False, "etag": etag_actual}
+            self._cache_etag[clave] = etag_actual
+            guardar_etag_cache(clave, etag_actual)
+        return res
+
+    def _nodo_code_search(self, data: dict[str, Any]) -> dict[str, Any]:
+        val = validar_esquema(
+            data,
+            requeridos=("pattern",),
+            defaults={"dir": ".", "limit": 25, "ext": None, "group": False},
+        )
+        if not val["ok"]:
+            return val
+        d = val["data"]
+        return buscar_json(
+            d["dir"],
+            d["pattern"],
+            limite=int(d["limit"]),
+            extensiones=d.get("ext"),
+            agrupado=bool(d.get("group")),
+        )
 
     def _nodo_test_verify(self, data: dict[str, Any]) -> dict[str, Any]:
         return verificar_rapido(
