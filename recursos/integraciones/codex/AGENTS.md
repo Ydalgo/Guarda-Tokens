@@ -10,9 +10,5 @@
   - `gt sql <bd> "SELECT ... LIMIT 20;"`
   - `gt verify --py ... --unittest-dir tests --unittest-pattern "test_*.py"`
   - `gt node <nodo> "<json>"` (auto-repara JSON)
-- **`norma` opcional (solo si esta instalado):**
-  - Antes de modificar: `norma contexto`
-  - Antes de entregar: `norma verificar`, `norma auditar documentacion`, `norma auditar seguridad`
-- **`gtm` opcional (solo si esta instalado):**
-  - `git.*` y operaciones GitHub -> delegar en `gtm` (o `git.gtm`). Prohibido exponer tokens.
+- **Otras herramientas (opcionales):** `norma` y `gtm` son independientes y opcionales (sin descarga automatica); si estan instalados, sigue las reglas propias de cada uno.
 - Si `POST /api/job` devuelve `202 FINALIZAR_TURNO`, cierra el turno sin polling.

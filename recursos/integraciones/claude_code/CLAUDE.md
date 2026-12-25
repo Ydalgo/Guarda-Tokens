@@ -7,8 +7,5 @@
   - **Buscar y depurar:** `gt search --limit 20`, `gt log --lines 25`, `gt sql`.
   - **Verificar:** `gt verify` (devuelve solo resumen o fallo corto).
   - **Reparar JSON:** `gt format-json` / `POST /api/node`.
-- **`norma` opcional (solo si esta instalado):**
-  - Antes de modificar: `norma contexto`. Antes de entregar: `norma verificar`, `norma auditar documentacion`, `norma auditar seguridad`.
-- **`gtm` opcional (solo si esta instalado):**
-  - Git / GitHub: puedes delegar en `gtm` (o nodo `git.gtm`). Prohibido exponer tokens.
+- **Otras herramientas (opcionales):** `norma` y `gtm` son independientes y opcionales (sin descarga automatica); si estan instalados, sigue las reglas propias de cada uno.
 - **No polling:** ante `202 Accepted` con `accion_agente: "FINALIZAR_TURNO"`, termina el turno; el aviso llegara como `[JOB <job_id> | correlacion: <etiqueta>]`.

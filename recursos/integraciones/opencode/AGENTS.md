@@ -9,9 +9,5 @@
   - **Logs y SQLite:** `gt log <log> --lines 25` y `gt sql <bd> "SELECT ... LIMIT 20;"`.
   - **Tests compactos:** `gt verify --unittest-dir tests --unittest-pattern "test_*.py"`.
   - **JSON reparable:** `gt format-json "<texto>"` o `POST /api/node`.
-- **`norma` opcional (solo si esta instalado):**
-  - **Antes de intervenir:** `norma contexto`.
-  - **Antes de entregar:** `norma verificar`, `norma auditar documentacion` y `norma auditar seguridad`.
-- **`gtm` opcional (solo si esta instalado):**
-  - Operaciones Git / GitHub -> delegar en `gtm` (o nodo `git.gtm` de `gt`); prohibido exponer tokens.
+- **Otras herramientas (opcionales):** `norma` y `gtm` son independientes y opcionales (sin descarga automatica); si estan instalados, sigue las reglas propias de cada uno.
 - **Jobs no bloqueantes:** si `POST /api/job` devuelve `202` con `accion_agente: "FINALIZAR_TURNO"`, termina tu turno sin polling y espera el aviso `[JOB <job_id> | correlacion: <etiqueta>]`.

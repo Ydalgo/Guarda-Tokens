@@ -8,6 +8,9 @@
 - Actualizadas [`src/guarda_tokens/dependencias.py`](../../src/guarda_tokens/dependencias.py), [`src/guarda_tokens/ecosistema.py`](../../src/guarda_tokens/ecosistema.py) (`gt doctor`) y todas las plantillas en [`recursos/integraciones/`](../../recursos/integraciones/README.md) para indicar que `norma` y `gtm` son **opcionales** (sin obligar a tenerlos ni descargarlos automaticamente).
 - Actualizada [`docs/ECOSISTEMA_V1.md`](../ECOSISTEMA_V1.md) y ajustadas las pruebas en [`tests/test_guarda_tokens.py`](../../tests/test_guarda_tokens.py).
 
+### Plantillas de integracion como fuente unica de verdad de `gt`
+- Simplificadas las 4 plantillas en [`recursos/integraciones/`](../../recursos/integraciones/README.md) (`antigravity/AGENTS_RULE.md`, `opencode/AGENTS.md`, `codex/AGENTS.md`, `claude_code/CLAUDE.md`) para que `guarda-tokens` solo defina las reglas de `gt`, sin duplicar comandos ni instrucciones de `norma` o `gtm` (cada herramienta es independiente y fuente unica de verdad de sus propias reglas).
+
 ## [1.2.4] — 2026-12-25
 
 ### Adaptacion automatica de puertos en `gt serve` y descubrimiento para conectores
