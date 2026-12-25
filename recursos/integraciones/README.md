@@ -1,6 +1,6 @@
 # Integraciones de Guarda Tokens (`gt`)
 
-Plantillas portables (Windows, Linux y macOS) para imponer el uso obligatorio de la triada **`gt` + `norma` + `gtm`** en cada agente (fallback nativo **solo** si alguno de los 3 falla o no esta instalado):
+Plantillas portables (Windows, Linux y macOS) para configurar el uso de **`gt`** en cada agente. **`norma` y `gtm` son opcionales** (se usan si estan disponibles, sin exigirlos ni descargarlos automaticamente):
 
 | Agente | Plantilla | Destino habitual |
 | :--- | :--- | :--- |

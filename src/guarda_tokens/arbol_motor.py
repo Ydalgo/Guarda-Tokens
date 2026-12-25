@@ -318,7 +318,6 @@ class MotorArbolHibrido:
             check_only=bool(data.get("check_only", True)),
             pull=bool(data.get("pull", True)),
             update_integrations=bool(data.get("update_integrations", True)),
-            install_missing=bool(data.get("install_missing", False)),
             sync_ecosystem=bool(data.get("sync_ecosystem", False)),
             tools_dir=data.get("tools_dir"),
         )

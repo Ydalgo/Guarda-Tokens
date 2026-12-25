@@ -99,6 +99,12 @@ class TestIntegracionE2E(unittest.TestCase):
             self.assertIn("gtm", doc["herramientas"])
             self.assertIn("norma", doc["herramientas"])
 
+            rc, url_info = _run_gt("api-url", "--runtime-file", str(root / "no_existe_runtime.json"))
+            self.assertEqual(rc, 0)
+            self.assertTrue(url_info["ok"])
+            self.assertEqual(url_info["fuente"], "defecto")
+            self.assertTrue(url_info["url"].startswith("http://"))
+
             # --compact --envelope emite JSON en 1 sola linea con schema gt/v1
             proc_env = subprocess.run(
                 [sys.executable, "-m", "guarda_tokens.cli", "--compact", "--envelope", "deps"],

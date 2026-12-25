@@ -3,7 +3,7 @@
 > **Version:** `1.0`
 > **Fecha:** `2026-12-25`
 > **Estado:** Vigente en `gt` (`1.2.0`); lista para replicar en `gtm`, `norma` y futuras aplicaciones del ecosistema.
-> **Principio Rector:** Todas las herramientas pilar comparten los mismos flags globales, comandos base, envelope JSON, codigos de salida, registro de repositorios, autoactualizacion desde GitHub, instalacion de pilares faltantes e integracion no destructiva en agentes locales.
+> **Principio Rector:** Todas las herramientas pilar comparten los mismos flags globales, comandos base, envelope JSON, codigos de salida, registro de repositorios, autoactualizacion desde GitHub e integracion no destructiva en agentes locales. Las herramientas hermanas (`gtm`, `norma`) son **opcionales** para usar `gt` y no se descargan ni instalan automaticamente.
 
 ---
 
@@ -22,10 +22,8 @@ flowchart LR
     A["Agente / Script / Usuario"] --> GT["gt (gt/v1)"]
     A --> GTM["gtm (gtm/v1)"]
     A --> NORMA["norma (norma/v1)"]
-    GT -. "git.gtm" .-> GTM
-    GT -. "norma.run" .-> NORMA
-    GT -. "update --install-missing" .-> GTM
-    GT -. "update --install-missing" .-> NORMA
+    GT -. "git.gtm (opcional)" .-> GTM
+    GT -. "norma.run (opcional)" .-> NORMA
 ```
 
 ---
@@ -50,7 +48,7 @@ Toda herramienta del ecosistema debe aceptar estos flags **antes** del subcomand
 | :--- | :--- | :--- |
 | `<tool> version` | Devuelve version, Python, plataforma y disponibilidad de los otros pilares en `PATH`. | — |
 | `<tool> doctor` | Diagnostica entorno local (Python >= `3.10`, permisos de escritura en `data_dir`, rutas de BD, existencia de pilares hermanos y `recomendaciones` accionables). | — |
-| `<tool> update` | Comprueba o ejecuta actualizacion desde GitHub, instalacion de pilares faltantes e integracion automatica en agentes detectados. | `--check`, `--no-pull`, `--no-integrations`, `--install-missing`, `--sync-ecosystem`, `--tools-dir` |
+| `<tool> update` | Comprueba o ejecuta actualizacion desde GitHub e integracion automatica en agentes detectados. | `--check`, `--no-pull`, `--no-integrations`, `--sync-ecosystem`, `--tools-dir` |
 
 ### 3.1 Comportamiento de `update`
 
@@ -61,11 +59,8 @@ Toda herramienta del ecosistema debe aceptar estos flags **antes** del subcomand
 2. **Modo normal (`<tool> update`):**
    - Ejecuta `git pull --ff-only` sobre el propio repositorio (salvo `--no-pull`).
    - Sincroniza de forma **no destructiva e idempotente** las reglas del tool en los agentes locales detectados (salvo `--no-integrations`).
-3. **`--install-missing`:**
-   - Para cada pilar del registro que **no** este en `PATH`:
-     1. Clona `repo_url` dentro de `<tools_dir>/<dir_nombre>` (por defecto `GT_TOOLS_DIR` o `~/.local/share/ydalgo-tools`).
-     2. Ejecuta `python -m pip install -e <destino>`.
-     3. Verifica que el ejecutable queda disponible con `shutil.which`.
+3. **Sin descarga automatica de pilares faltantes:**
+   - Si `gtm` o `norma` no estan en `PATH`, `gt update` solo informa su ausencia (`instalada: false`, `estado: "no_instalada"`, `accion: "ninguna"`), sin clonarlos ni instalarlos automaticamente.
 4. **`--sync-ecosystem`:**
    - Si `<tools_dir>/<dir_nombre>/.git` existe para un pilar ya instalado, ejecuta `git pull --ff-only` sobre el.
 
@@ -162,7 +157,7 @@ Solo se escribe si la carpeta base del agente existe en el sistema. **Nunca** se
 - [ ] Anadir flag global `--compact` en `presentation/cli.py` (`_emit_json` sin indentacion).
 - [ ] Anadir campo opcional `sugerencia` en `_emit_error` (`gtm/v1`).
 - [ ] Ampliar `gtm doctor` para informar disponibilidad de `gt` y `norma` en `PATH`.
-- [ ] Ampliar `infrastructure/updater.py` con `--install-missing`, `--sync-ecosystem` y `--tools-dir` usando el registro comun de la seccion 1 (`gt`, `norma`).
+- [ ] Ampliar `infrastructure/updater.py` con `--sync-ecosystem` y `--tools-dir` usando el registro comun de la seccion 1 (`gt`, `norma`, opcionales).
 - [ ] Documentar si los errores JSON permanecen en `stderr` o anadir `--errors-to-stdout` para paridad con `gt` y `norma`.
 - [ ] Reconfigurar `stdout`/`stderr` a UTF-8 al inicio de `main()`.
 
@@ -173,7 +168,7 @@ Solo se escribe si la carpeta base del agente existe en el sistema. **Nunca** se
 - [ ] Anadir subcomando `norma version` (con disponibilidad de `gt` y `gtm`).
 - [ ] Anadir subcomando `norma doctor` (Python, `.norma/`, estado de migraciones SQLite, `git`, `gt` y `gtm`).
 - [ ] Incluir `schema: "norma/v1"` y `ok: bool` en `core/output.py` y devolver `evidencia` como objeto JSON real (sin doble serializacion).
-- [ ] Implementar `norma update` (`--check`, `--no-pull`, `--no-integrations`, `--install-missing`, `--sync-ecosystem`, `--tools-dir`) replicando `src/guarda_tokens/actualizador.py`.
+- [ ] Implementar `norma update` (`--check`, `--no-pull`, `--no-integrations`, `--sync-ecosystem`, `--tools-dir`) replicando `src/guarda_tokens/actualizador.py`.
 - [ ] Delegar operaciones de tokens/Git en `gt` y `gtm` cuando esten disponibles en `PATH`.
 
 ### 7.3 Checklist para cualquier nueva herramienta pilar
@@ -181,7 +176,7 @@ Solo se escribe si la carpeta base del agente existe en el sistema. **Nunca** se
 - [ ] Soportar `-V`/`--version`, `--compact`, `--envelope`, `version`, `doctor` y `update`.
 - [ ] Emitir siempre `<tool>/v1` valido en `stdout` con UTF-8 seguro en Windows.
 - [ ] Anadir su entrada en `REPOS_ECOSISTEMA` de los demas pilares.
-- [ ] Incluir pruebas unitarias aisladas (sin red real) de `version`, `doctor`, `update --check`, `--install-missing` mockeado y sincronizacion idempotente de integraciones.
+- [ ] Incluir pruebas unitarias aisladas (sin red real) de `version`, `doctor`, `update --check` y sincronizacion idempotente de integraciones.
 
 ---
 

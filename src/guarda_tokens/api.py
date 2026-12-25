@@ -5,10 +5,13 @@
 
 from __future__ import annotations
 
+import errno
 import json
+import os
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any
+from pathlib import Path
+from typing import Any, Optional
 from urllib.parse import parse_qs, urlparse
 
 from guarda_tokens import __version__
@@ -18,7 +21,9 @@ from guarda_tokens.auditor import generar_informe_compacto, indexar_transcripts
 from guarda_tokens.configuracion import (
     API_HOST_DEFECTO,
     API_PORT_DEFECTO,
+    API_PORT_FALLBACK_INTENTOS,
     JOB_TIMEOUT_S_DEFECTO,
+    RUTA_RUNTIME_API,
     SYNC_WAIT_MS_DEFECTO,
 )
 from guarda_tokens.ecosistema import diagnosticar_ecosistema
@@ -149,7 +154,6 @@ class HandlerGuardaTokens(BaseHTTPRequestHandler):
                 check_only=bool(body.get("check_only", True)),
                 pull=bool(body.get("pull", True)),
                 update_integrations=bool(body.get("update_integrations", True)),
-                install_missing=bool(body.get("install_missing", False)),
                 sync_ecosystem=bool(body.get("sync_ecosystem", False)),
                 tools_dir=body.get("tools_dir"),
             )
@@ -192,16 +196,162 @@ class HandlerGuardaTokens(BaseHTTPRequestHandler):
         self._enviar_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Ruta no encontrada: {ruta}"})
 
 
-def crear_servidor_api(host: str = API_HOST_DEFECTO, port: int = API_PORT_DEFECTO) -> ThreadingHTTPServer:
-    return ThreadingHTTPServer((host, int(port)), HandlerGuardaTokens)
+def _es_error_puerto_ocupado(exc: OSError) -> bool:
+    winerr = getattr(exc, "winerror", None)
+    return exc.errno in (errno.EADDRINUSE, errno.EACCES) or winerr in (10048, 10013)
 
 
-def iniciar_servidor_api(host: str = API_HOST_DEFECTO, port: int = API_PORT_DEFECTO) -> None:
-    srv = crear_servidor_api(host=host, port=port)
-    print(f"Guarda Tokens API escuchando en http://{host}:{srv.server_address[1]}", flush=True)
+def _escribir_runtime(
+    host: str,
+    port: int,
+    *,
+    pid: Optional[int] = None,
+    ruta_runtime: Optional[Path | str] = None,
+) -> Optional[Path]:
+    """Registra la URL/puerto activo de `gt serve` para descubrimiento de conectores."""
+    ruta = Path(ruta_runtime) if ruta_runtime else RUTA_RUNTIME_API
+    datos = {
+        "ok": True,
+        "servicio": "guarda-tokens",
+        "version": __version__,
+        "host": host,
+        "port": int(port),
+        "url": f"http://{host}:{int(port)}",
+        "pid": os.getpid() if pid is None else int(pid),
+    }
+    try:
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        tmp = ruta.with_suffix(ruta.suffix + ".tmp")
+        tmp.write_text(json.dumps(datos, indent=2, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(ruta)
+        return ruta
+    except OSError:
+        return None
+
+
+def _limpiar_runtime(
+    ruta_runtime: Optional[Path | str] = None,
+    *,
+    pid: Optional[int] = None,
+) -> bool:
+    """Elimina `runtime.json` solo si pertenece al PID indicado."""
+    ruta = Path(ruta_runtime) if ruta_runtime else RUTA_RUNTIME_API
+    pid_objetivo = os.getpid() if pid is None else int(pid)
+    try:
+        if not ruta.is_file():
+            return False
+        actual = json.loads(ruta.read_text(encoding="utf-8"))
+        if isinstance(actual, dict) and int(actual.get("pid") or -1) != pid_objetivo:
+            return False
+        ruta.unlink()
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def leer_runtime_api(ruta_runtime: Optional[Path | str] = None) -> Optional[dict[str, Any]]:
+    """Lee el archivo de descubrimiento de la API activa si existe y es valido."""
+    ruta = Path(ruta_runtime) if ruta_runtime else RUTA_RUNTIME_API
+    try:
+        if not ruta.is_file():
+            return None
+        data = json.loads(ruta.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and data.get("url") and data.get("port"):
+            return data
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def obtener_url_api_activa(
+    host_defecto: str = API_HOST_DEFECTO,
+    port_defecto: int = API_PORT_DEFECTO,
+    *,
+    ruta_runtime: Optional[Path | str] = None,
+) -> dict[str, Any]:
+    """Resuelve la URL activa de la API para conectores (`GT_API_URL` -> `runtime.json` -> defecto)."""
+    url_env = (os.environ.get("GT_API_URL") or "").strip().rstrip("/")
+    if url_env:
+        return {"ok": True, "url": url_env, "fuente": "env"}
+    runtime = leer_runtime_api(ruta_runtime=ruta_runtime)
+    if runtime:
+        return {
+            "ok": True,
+            "url": str(runtime["url"]),
+            "host": runtime.get("host"),
+            "port": runtime.get("port"),
+            "pid": runtime.get("pid"),
+            "fuente": "runtime",
+        }
+    return {
+        "ok": True,
+        "url": f"http://{host_defecto}:{int(port_defecto)}",
+        "host": host_defecto,
+        "port": int(port_defecto),
+        "fuente": "defecto",
+    }
+
+
+class _ServidorGuardaTokens(ThreadingHTTPServer):
+    """Evita double-bind silencioso en Windows (`SO_REUSEADDR`) al detectar puertos ocupados."""
+
+    allow_reuse_address = os.name != "nt"
+
+
+def crear_servidor_api(
+    host: str = API_HOST_DEFECTO,
+    port: int = API_PORT_DEFECTO,
+    *,
+    fallback_puerto: bool = True,
+    max_intentos: int = API_PORT_FALLBACK_INTENTOS,
+) -> ThreadingHTTPServer:
+    """Crea `ThreadingHTTPServer`, adaptandose a otro puerto libre si esta ocupado."""
+    puerto_base = int(port)
+    if puerto_base == 0 or not fallback_puerto:
+        return _ServidorGuardaTokens((host, puerto_base), HandlerGuardaTokens)
+
+    ultimo_error: Optional[OSError] = None
+    for offset in range(max(1, int(max_intentos))):
+        candidato = puerto_base + offset
+        if candidato > 65535:
+            break
+        try:
+            return _ServidorGuardaTokens((host, candidato), HandlerGuardaTokens)
+        except OSError as exc:
+            if not _es_error_puerto_ocupado(exc):
+                raise
+            ultimo_error = exc
+
+    try:
+        return _ServidorGuardaTokens((host, 0), HandlerGuardaTokens)
+    except OSError:
+        if ultimo_error is not None:
+            raise ultimo_error
+        raise
+
+
+def iniciar_servidor_api(
+    host: str = API_HOST_DEFECTO,
+    port: int = API_PORT_DEFECTO,
+    *,
+    fallback_puerto: bool = True,
+    ruta_runtime: Optional[Path | str] = None,
+) -> None:
+    puerto_solicitado = int(port)
+    srv = crear_servidor_api(host=host, port=puerto_solicitado, fallback_puerto=fallback_puerto)
+    puerto_activo = int(srv.server_address[1])
+    ruta_guardada = _escribir_runtime(host, puerto_activo, ruta_runtime=ruta_runtime)
+    aviso = (
+        f" (puerto solicitado {puerto_solicitado} ocupado)"
+        if puerto_solicitado not in (0, puerto_activo)
+        else ""
+    )
+    detalle_rt = f" | runtime: {ruta_guardada}" if ruta_guardada else ""
+    print(f"Guarda Tokens API escuchando en http://{host}:{puerto_activo}{aviso}{detalle_rt}", flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         srv.server_close()
+        _limpiar_runtime(ruta_runtime=ruta_runtime)

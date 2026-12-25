@@ -1,13 +1,12 @@
 # SPDX-FileCopyrightText: Guarda Tokens Contributors
 # SPDX-License-Identifier: EUPL-1.2 OR AGPL-3.0-only
 
-"""Autoactualizador, instalador de pilares faltantes e integrador de agentes para `gt`.
+"""Autoactualizador e integrador de agentes para `gt`.
 
-Alineado con la convencion de `gtm update` (`--check`, `--no-pull`, `--no-integrations`),
-ampliada para gestionar el ecosistema completo (`gt`, `gtm`, `norma`):
+Alineado con la convencion de `gtm update` (`--check`, `--no-pull`, `--no-integrations`):
 - Comprueba o ejecuta `git pull --ff-only` sobre el repositorio de `gt`.
-- Detecta herramientas pilar ausentes en `PATH` (`gtm`, `norma`) y opcionalmente
-  las clona desde GitHub e instala en modo editable (`pip install -e`).
+- Informa disponibilidad de herramientas opcionales del ecosistema (`gtm`, `norma`)
+  en `PATH`, sin obligar a tenerlas ni descargarlas automaticamente.
 - Sincroniza de forma no destructiva las plantillas de integracion de
   `recursos/integraciones/` en los agentes locales detectados
   (`antigravity`, `opencode`, `codex`, `claude_code`).
@@ -108,7 +107,7 @@ def _generar_skill_md(cuerpo: str, *, version: Optional[str] = None) -> str:
     return (
         "---\n"
         "name: guarda-tokens\n"
-        "description: Obliga a usar la triada `gt` (ahorro de tokens), `norma` (gobernanza y auditorias) y `gtm` (Git/GitHub); fallback nativo prohibido salvo fallo real de alguno de los 3.\n"
+        "description: Obliga a usar `gt` para ahorro de tokens. `norma` y `gtm` son opcionales: usarlos si estan disponibles, sin exigirlos ni descargarlos automaticamente.\n"
         "---\n\n"
         f"<!-- gt-version: {ver} -->\n"
         f"{cuerpo.strip()}\n"
@@ -122,7 +121,7 @@ def _generar_plugin_json(*, version: Optional[str] = None) -> str:
             {
                 "name": "guarda-tokens",
                 "version": ver,
-                "description": "Uso obligatorio de la triada `gt`, `norma` y `gtm` en todos los proyectos (fallback nativo solo si alguno falla).",
+                "description": "Uso de `gt` para ahorro de tokens; integracion opcional con `norma` y `gtm` si estan instalados (sin obligacion ni descarga automatica).",
             },
             indent=2,
             ensure_ascii=False,
@@ -331,12 +330,13 @@ def gestion_pilar(
     *,
     tools_dir: Optional[Path] = None,
     check_only: bool = True,
-    install_missing: bool = False,
     sync_existing: bool = False,
     git_bin: str = "git",
-    python_bin: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Comprueba, instala o actualiza una herramienta pilar (`gtm`, `norma`)."""
+    """Comprueba disponibilidad (y actualiza si ya existe) una herramienta opcional (`gtm`, `norma`).
+
+    No clona ni instala herramientas faltantes automaticamente.
+    """
     spec = REPOS_ECOSISTEMA.get(nombre)
     if not spec:
         return {"ok": False, "nombre": nombre, "error": f"Herramienta no registrada: {nombre}"}
@@ -355,34 +355,7 @@ def gestion_pilar(
     }
 
     if not instalada:
-        if check_only or not install_missing:
-            info.update({"ok": True, "estado": "no_instalada", "accion": "pendiente_instalar"})
-            return info
-
-        base_tools.mkdir(parents=True, exist_ok=True)
-        if not (destino / ".git").exists():
-            rc_c, out_c, err_c = _run_cmd([git_bin, "clone", spec["repo_url"], str(destino)], timeout_s=180)
-            if rc_c != 0:
-                info.update({"ok": False, "estado": "error_clone", "error": err_c or out_c})
-                return info
-        else:
-            _estado_git_remoto(destino, check_only=False, git_bin=git_bin)
-
-        py = python_bin or sys.executable
-        rc_p, out_p, err_p = _run_cmd([py, "-m", "pip", "install", "-e", str(destino)], timeout_s=180)
-        if rc_p != 0:
-            info.update({"ok": False, "estado": "error_pip", "error": err_p or out_p})
-            return info
-
-        info.update(
-            {
-                "ok": True,
-                "instalada": True,
-                "ruta_bin": shutil.which(spec["ejecutable"]),
-                "estado": "instalada",
-                "accion": "instalada_desde_github",
-            }
-        )
+        info.update({"ok": True, "estado": "no_instalada", "accion": "ninguna"})
         return info
 
     # Ya instalada: comprobar o actualizar si tenemos el repo gestionado en tools_dir
@@ -403,14 +376,13 @@ def ejecutar_actualizacion(
     check_only: bool = False,
     pull: bool = True,
     update_integrations: bool = True,
-    install_missing: bool = False,
     sync_ecosystem: bool = False,
     tools_dir: Optional[Path] = None,
     home: Optional[Path] = None,
     git_bin: str = "git",
     python_bin: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Ejecuta `gt update` alineado con `gtm update` y ampliado al ecosistema."""
+    """Ejecuta `gt update` alineado con `gtm update`, sin instalar herramientas faltantes."""
     raiz = project_root or detectar_raiz_proyecto()
     git_info: dict[str, Any] = {"skipped": not pull}
     if pull:
@@ -464,10 +436,8 @@ def ejecutar_actualizacion(
             nombre,
             tools_dir=tools_dir,
             check_only=check_only,
-            install_missing=install_missing,
             sync_existing=sync_ecosystem,
             git_bin=git_bin,
-            python_bin=python_bin,
         )
 
     faltantes = [n for n, d in pilares.items() if not d.get("instalada")]

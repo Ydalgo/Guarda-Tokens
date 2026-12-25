@@ -111,7 +111,7 @@ def diagnosticar_ecosistema() -> dict[str, Any]:
         }
         if not disponible and nombre in ("gtm", "norma"):
             recomendaciones.append(
-                f"Instala o agrega '{nombre}' al PATH para habilitar la delegacion completa del ecosistema."
+                f"Opcional: '{nombre}' no esta en PATH (no es obligatorio para usar `gt`)."
             )
 
     if not python_ok:

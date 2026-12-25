@@ -27,7 +27,13 @@ from guarda_tokens.almacen_crudo import (
     inicializar_almacen_crudo,
     resumen_almacen_crudo,
 )
-from guarda_tokens.api import crear_servidor_api
+from guarda_tokens.api import (
+    _escribir_runtime,
+    _limpiar_runtime,
+    crear_servidor_api,
+    leer_runtime_api,
+    obtener_url_api_activa,
+)
 from guarda_tokens.arbol_motor import MotorArbolHibrido, listar_arbol_compacto
 from guarda_tokens.configuracion import abrir_sqlite_ro, sha256_texto
 from guarda_tokens.dependencias import (
@@ -530,16 +536,13 @@ class TestGuardaTokens(unittest.TestCase):
             ag_s2 = next(x for x in s2 if x["agente"] == "antigravity")
             self.assertEqual(ag_s2["accion"], "sin_cambios")
 
-            # 4. Pilar faltante en check_only vs install_missing (sin red real)
+            # 4. Herramientas opcionales faltantes no se clonan ni instalan automaticamente
             self.assertIn("gtm", REPOS_ECOSISTEMA)
             self.assertIn("norma", REPOS_ECOSISTEMA)
             llamadas: list[list[str]] = []
 
             def _fake_run(args, *, cwd=None, timeout_s=60):
                 llamadas.append(list(args))
-                if "clone" in args:
-                    dest = Path(args[-1])
-                    (dest / ".git").mkdir(parents=True, exist_ok=True)
                 return 0, "ok", ""
 
             with patch("guarda_tokens.actualizador.shutil.which", return_value=None):
@@ -547,18 +550,18 @@ class TestGuardaTokens(unittest.TestCase):
                 self.assertTrue(p_chk["ok"])
                 self.assertFalse(p_chk["instalada"])
                 self.assertEqual(p_chk["estado"], "no_instalada")
+                self.assertEqual(p_chk["accion"], "ninguna")
 
                 with patch("guarda_tokens.actualizador._run_cmd", side_effect=_fake_run):
-                    p_inst = gestion_pilar(
+                    p_apply = gestion_pilar(
                         "norma",
                         tools_dir=tools_dir,
                         check_only=False,
-                        install_missing=True,
                     )
-                self.assertTrue(p_inst["ok"])
-                self.assertEqual(p_inst["accion"], "instalada_desde_github")
-                self.assertTrue(any("clone" in c for c in llamadas))
-                self.assertTrue(any("pip" in c for c in llamadas))
+                self.assertTrue(p_apply["ok"])
+                self.assertFalse(p_apply["instalada"])
+                self.assertEqual(p_apply["accion"], "ninguna")
+                self.assertEqual(llamadas, [])
 
             # 5. ejecutar_actualizacion en modo check sin pull (aislado sin red)
             with patch("guarda_tokens.actualizador.shutil.which", return_value=None):
@@ -575,7 +578,7 @@ class TestGuardaTokens(unittest.TestCase):
             self.assertIn("gtm", res["pilares"])
             self.assertIn("norma", res["pilares"])
 
-    def test_plantillas_integracion_exigen_triada_sin_libertad_de_omision(self) -> None:
+    def test_plantillas_integracion_no_exigen_ni_descargan_norma_o_gtm(self) -> None:
         raiz = Path(__file__).resolve().parents[1]
         plantillas = (
             "recursos/integraciones/antigravity/AGENTS_RULE.md",
@@ -587,11 +590,11 @@ class TestGuardaTokens(unittest.TestCase):
             texto = (raiz / rel).read_text(encoding="utf-8")
             texto_lower = texto.lower()
             self.assertIn("gt", texto_lower, f"Falta gt en {rel}")
-            self.assertIn("norma contexto", texto_lower, f"Falta norma contexto en {rel}")
-            self.assertIn("norma verificar", texto_lower, f"Falta norma verificar en {rel}")
-            self.assertIn("gtm", texto_lower, f"Falta gtm en {rel}")
-            self.assertIn("prohibido", texto_lower, f"Falta prohibicion explicita en {rel}")
-            self.assertIn("fall", texto_lower, f"Falta clausula de fallback solo ante fallo en {rel}")
+            self.assertIn("opcional", texto_lower, f"Falta marcar norma/gtm como opcionales en {rel}")
+            self.assertNotIn("--install-missing", texto_lower, f"No debe mencionar --install-missing en {rel}")
+            self.assertNotIn("norma` obligatorio", texto_lower, f"norma no debe ser obligatorio en {rel}")
+            self.assertNotIn("gtm` obligatorio", texto_lower, f"gtm no debe ser obligatorio en {rel}")
+            self.assertNotIn("triada obligatoria", texto_lower, f"No debe exigir triada obligatoria en {rel}")
             self.assertNotIn("prioriza `gt`", texto_lower, f"Lenguaje debil encontrado en {rel}")
 
     def test_auto_sincronizar_integraciones_al_detectar_actualizacion(self) -> None:
@@ -774,6 +777,51 @@ class TestGuardaTokens(unittest.TestCase):
         finally:
             srv.shutdown()
             srv.server_close()
+
+    def test_api_fallback_puerto_ocupado_y_runtime_json(self) -> None:
+        ocupante = crear_servidor_api(host="127.0.0.1", port=0, fallback_puerto=False)
+        puerto_ocupado = ocupante.server_address[1]
+        try:
+            # Con fallback=False debe fallar si el puerto ya esta ocupado
+            with self.assertRaises(OSError):
+                crear_servidor_api(host="127.0.0.1", port=puerto_ocupado, fallback_puerto=False)
+
+            # Con fallback=True debe adaptarse a otro puerto libre
+            adaptado = crear_servidor_api(
+                host="127.0.0.1",
+                port=puerto_ocupado,
+                fallback_puerto=True,
+                max_intentos=5,
+            )
+            try:
+                self.assertNotEqual(adaptado.server_address[1], puerto_ocupado)
+                with tempfile.TemporaryDirectory() as tmp:
+                    rt_path = Path(tmp) / "runtime.json"
+                    _escribir_runtime(
+                        "127.0.0.1",
+                        adaptado.server_address[1],
+                        pid=12345,
+                        ruta_runtime=rt_path,
+                    )
+                    rt = leer_runtime_api(ruta_runtime=rt_path)
+                    self.assertIsNotNone(rt)
+                    self.assertEqual(rt["port"], adaptado.server_address[1])
+
+                    info = obtener_url_api_activa(ruta_runtime=rt_path)
+                    self.assertTrue(info["ok"])
+                    self.assertEqual(info["fuente"], "runtime")
+                    self.assertEqual(info["url"], f"http://127.0.0.1:{adaptado.server_address[1]}")
+
+                    # No borra el archivo si pertenece a otro PID
+                    self.assertFalse(_limpiar_runtime(ruta_runtime=rt_path, pid=99999))
+                    self.assertTrue(rt_path.is_file())
+                    # Si borra si coincide el PID
+                    self.assertTrue(_limpiar_runtime(ruta_runtime=rt_path, pid=12345))
+                    self.assertFalse(rt_path.is_file())
+            finally:
+                adaptado.server_close()
+        finally:
+            ocupante.server_close()
 
 
 if __name__ == "__main__":

@@ -5,6 +5,9 @@
   "guarda_tokens": {
     "cli": "gt",
     "api_url": "http://127.0.0.1:8787",
+    "api_url_cmd": "gt api-url",
+    "runtime_file": "datos/runtime.json",
+    "dynamic_port_fallback": true,
     "privacy_strict": true,
     "strict_mode": true,
     "fallback_only_on_failure": true,

@@ -1,5 +1,25 @@
 # Historial de Cambios (CHANGELOG) — Guarda Tokens
 
+## [Sin publicar]
+
+### Eliminada la obligacion y descarga automatica de `gtm` y `norma`
+- Eliminada la instalacion/clonacion automatica desde GitHub (`--install-missing`) en [`src/guarda_tokens/actualizador.py`](../../src/guarda_tokens/actualizador.py), [`src/guarda_tokens/cli.py`](../../src/guarda_tokens/cli.py), [`src/guarda_tokens/api.py`](../../src/guarda_tokens/api.py) y [`src/guarda_tokens/arbol_motor.py`](../../src/guarda_tokens/arbol_motor.py).
+- `gestion_pilar()` ahora solo comprueba disponibilidad de `gtm`/`norma` (y permite `--sync-ecosystem` si ya estan clonados localmente), devolviendo `accion: "ninguna"` cuando faltan.
+- Actualizadas [`src/guarda_tokens/dependencias.py`](../../src/guarda_tokens/dependencias.py), [`src/guarda_tokens/ecosistema.py`](../../src/guarda_tokens/ecosistema.py) (`gt doctor`) y todas las plantillas en [`recursos/integraciones/`](../../recursos/integraciones/README.md) para indicar que `norma` y `gtm` son **opcionales** (sin obligar a tenerlos ni descargarlos automaticamente).
+- Actualizada [`docs/ECOSISTEMA_V1.md`](../ECOSISTEMA_V1.md) y ajustadas las pruebas en [`tests/test_guarda_tokens.py`](../../tests/test_guarda_tokens.py).
+
+## [1.2.4] — 2026-12-25
+
+### Adaptacion automatica de puertos en `gt serve` y descubrimiento para conectores
+- Anadidas constantes `API_PORT_FALLBACK_INTENTOS` (`GT_API_PORT_FALLBACK_ATTEMPTS`, defecto `20`) y `RUTA_RUNTIME_API` (`GT_RUNTIME_FILE`, defecto `datos/runtime.json`) en [`src/guarda_tokens/configuracion.py`](../../src/guarda_tokens/configuracion.py).
+- Actualizado [`src/guarda_tokens/api.py`](../../src/guarda_tokens/api.py):
+  - `crear_servidor_api()` reintenta automaticamente puertos consecutivos libres (y `port=0` como ultimo recurso) si el puerto solicitado esta ocupado (`fallback_puerto=True` por defecto).
+  - `iniciar_servidor_api()` publica la URL/puerto activo en `datos/runtime.json` (`_escribir_runtime`) y lo limpia al cerrar solo si pertenece al mismo PID (`_limpiar_runtime`).
+  - Anadidos helpers `leer_runtime_api()` y `obtener_url_api_activa()` (`GT_API_URL` -> `runtime.json` -> defecto).
+- Actualizado [`src/guarda_tokens/cli.py`](../../src/guarda_tokens/cli.py) con `--no-port-fallback` y `--runtime-file` en `gt serve` y nuevo subcomando `gt api-url`.
+- Actualizadas plantillas de OpenCode ([`opencode.json`](../../recursos/integraciones/opencode/opencode.json), [`AGENTS.md`](../../recursos/integraciones/opencode/AGENTS.md)) para descubrir la URL dinamica mediante `gt api-url` / `datos/runtime.json`.
+- Anadidas pruebas en [`tests/test_guarda_tokens.py`](../../tests/test_guarda_tokens.py) (`test_api_fallback_puerto_ocupado_y_runtime_json`) y [`tests/test_integracion_e2e.py`](../../tests/test_integracion_e2e.py) (`gt api-url`).
+
 ## [1.2.3] — 2026-12-25
 
 ### Autoactualizacion automatica de integraciones al detectar actualizaciones

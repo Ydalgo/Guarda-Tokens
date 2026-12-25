@@ -16,7 +16,7 @@ from guarda_tokens.actualizador import (
     ejecutar_actualizacion,
 )
 from guarda_tokens.adaptadores import listar_adaptadores
-from guarda_tokens.api import iniciar_servidor_api
+from guarda_tokens.api import iniciar_servidor_api, obtener_url_api_activa
 from guarda_tokens.arbol_motor import MotorArbolHibrido, listar_arbol_compacto
 from guarda_tokens.auditor import generar_informe_compacto, indexar_transcripts
 from guarda_tokens.configuracion import API_HOST_DEFECTO, API_PORT_DEFECTO
@@ -121,6 +121,22 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_srv = sub.add_parser("serve", help="Inicia la API HTTP JSON local de Guarda Tokens.")
     p_srv.add_argument("--host", default=API_HOST_DEFECTO)
     p_srv.add_argument("--port", type=int, default=API_PORT_DEFECTO)
+    p_srv.add_argument(
+        "--no-port-fallback",
+        action="store_true",
+        help="Falla si el puerto indicado esta ocupado en vez de elegir otro libre.",
+    )
+    p_srv.add_argument(
+        "--runtime-file",
+        default=None,
+        help="Ruta del archivo runtime.json donde publicar la URL activa.",
+    )
+
+    p_url = sub.add_parser(
+        "api-url",
+        help="Resuelve la URL activa de la API HTTP local (GT_API_URL -> runtime.json -> defecto).",
+    )
+    p_url.add_argument("--runtime-file", default=None)
 
     p_fmt = sub.add_parser("format-json", help="Repara y valida JSON casi valido de forma determinista.")
     p_fmt.add_argument("texto")
@@ -150,7 +166,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     p_upd = sub.add_parser(
         "update",
-        help="Comprueba o actualiza gt desde GitHub, instala pilares faltantes e integra agentes.",
+        help="Comprueba o actualiza gt desde GitHub e integra agentes locales.",
     )
     p_upd.add_argument(
         "--check",
@@ -164,19 +180,14 @@ def main(argv: Optional[list[str]] = None) -> int:
         help="Omite la sincronizacion de reglas en agentes locales.",
     )
     p_upd.add_argument(
-        "--install-missing",
-        action="store_true",
-        help="Clona e instala desde GitHub los pilares faltantes (gtm, norma).",
-    )
-    p_upd.add_argument(
         "--sync-ecosystem",
         action="store_true",
-        help="Actualiza tambien pilares ya clonados en el directorio de herramientas.",
+        help="Actualiza tambien herramientas opcionales ya clonadas en el directorio de herramientas.",
     )
     p_upd.add_argument(
         "--tools-dir",
         default=None,
-        help="Directorio base para clonar/buscar herramientas pilar (o GT_TOOLS_DIR).",
+        help="Directorio base para buscar herramientas opcionales ya clonadas (o GT_TOOLS_DIR).",
     )
 
     args = parser.parse_args(argv)
@@ -237,13 +248,19 @@ def main(argv: Optional[list[str]] = None) -> int:
             check_only=args.check,
             pull=not args.no_pull,
             update_integrations=not args.no_integrations,
-            install_missing=args.install_missing,
             sync_ecosystem=args.sync_ecosystem,
             tools_dir=args.tools_dir,
         )
+    elif args.cmd == "api-url":
+        res = obtener_url_api_activa(ruta_runtime=args.runtime_file)
     elif args.cmd == "serve":
         auto_sincronizar_integraciones_si_desactualizadas()
-        iniciar_servidor_api(host=args.host, port=args.port)
+        iniciar_servidor_api(
+            host=args.host,
+            port=args.port,
+            fallback_puerto=not args.no_port_fallback,
+            ruta_runtime=args.runtime_file,
+        )
         return 0
     else:
         return 1

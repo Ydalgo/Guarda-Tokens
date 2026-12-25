@@ -35,6 +35,8 @@ RUTA_OPENCODE_DEFECTO = Path.home() / ".local" / "share" / "opencode"
 
 API_HOST_DEFECTO = os.environ.get("GT_API_HOST") or "127.0.0.1"
 API_PORT_DEFECTO = int(os.environ.get("GT_API_PORT") or 8787)
+API_PORT_FALLBACK_INTENTOS = max(1, int(os.environ.get("GT_API_PORT_FALLBACK_ATTEMPTS") or 20))
+RUTA_RUNTIME_API = Path(os.environ.get("GT_RUNTIME_FILE") or (RUTA_DATOS_DEFECTO / "runtime.json"))
 
 # ---------------------------------------------------------------------------
 # Escaner e ingesta cruda

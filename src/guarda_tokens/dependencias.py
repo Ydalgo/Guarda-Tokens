@@ -34,7 +34,7 @@ MODULOS_INTERNOS: dict[str, dict[str, str]] = {
     },
     "actualizador": {
         "capa": "infraestructura",
-        "responsabilidad": "Autoactualizacion desde GitHub (`gt update`), instalacion de pilares faltantes (`gtm`, `norma`) y sincronizacion de integraciones.",
+        "responsabilidad": "Autoactualizacion desde GitHub (`gt update`) y sincronizacion de integraciones.",
     },
     "herramientas_ahorro": {
         "capa": "dominio",
