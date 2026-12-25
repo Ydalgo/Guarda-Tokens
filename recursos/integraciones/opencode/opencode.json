@@ -1,0 +1,11 @@
+{
+  "instructions": [
+    "AGENTS.md"
+  ],
+  "guarda_tokens": {
+    "cli": "gt",
+    "api_url": "http://127.0.0.1:8787",
+    "privacy_strict": true,
+    "git_delegate": "gtm"
+  }
+}

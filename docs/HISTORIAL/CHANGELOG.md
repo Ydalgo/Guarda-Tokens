@@ -1,5 +1,12 @@
 # Historial de Cambios (CHANGELOG) — Guarda Tokens
 
+## [1.0.1] — 2026-12-25
+
+### Integraciones multi-agente y bateria E2E
+- Creadas plantillas portables en [`recursos/integraciones/`](../../recursos/integraciones/README.md) para uso obligatorio de `gt` (y `gtm` para Git/GitHub) en **Antigravity**, **OpenCode**, **Codex** y **Claude Code / Desktop**.
+- Anadida bateria de integracion end-to-end [`tests/test_integracion_e2e.py`](../../tests/test_integracion_e2e.py) probando CLI real (`deps`, `tree`, `read` con ETag, `format-json`, `node`) y API HTTP real (`/api/nodes`, `/api/node` con JSON reparado y cache ETag compartida, `/api/telemetry`, `/api/format-json`, `/api/job`, `/api/jobs/inbox`).
+- Suite completa verificada: **16/16 pruebas OK** en `5.971s`.
+
 ## [1.0.0] — 2026-12-25
 
 ### Fase 4: metricas de ahorro por nodo y cierre de hoja de ruta
