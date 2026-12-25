@@ -2,6 +2,10 @@
 
 ## [Sin publicar]
 
+### Instaladores de 1 clic (`instalar.ps1`, `instalar.sh`) y `README.md` al dia
+- Creados [`instalar.ps1`](../../instalar.ps1) (Windows) e [`instalar.sh`](../../instalar.sh) (Linux/macOS) para comprobar Python 3.10+, instalar `gt` global **no-editable** (con reintento automatico si falta `setuptools`), ejecutar `gt setup` y `gt doctor`.
+- Actualizado [`README.md`](../../README.md) con la instalacion en 1 paso, el ciclo de vida de 4 comandos (`setup`, `update` TTL 24 h, `doctor`, `uninstall`), los comandos actuales (`read --symbol`, `read-batch`, `search --group`, `stats`), la separacion codigo/datos y los endpoints vigentes.
+
 ### Diff en memoria para `fs.read` y lectura en lote (`gt read-batch`)
 - [`src/guarda_tokens/arbol_motor.py`](../../src/guarda_tokens/arbol_motor.py): `MotorArbolHibrido._nodo_fs_read()` conserva el ultimo rango en RAM (`_cache_contenido`, nunca en SQLite por privacidad) y devuelve `es_diff: true` con `diff` compacto cuando el archivo cambio y el diff es mas pequeno que el rango completo.
 - Anadido nodo `fs.read_batch` y comando `gt read-batch` en [`src/guarda_tokens/cli.py`](../../src/guarda_tokens/cli.py) para leer multiples `ruta`, `ruta:L1-L2` o `ruta#simbolo` en 1 sola llamada.
