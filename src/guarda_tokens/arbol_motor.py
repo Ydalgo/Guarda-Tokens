@@ -17,6 +17,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 from collections import defaultdict
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -32,6 +33,11 @@ from guarda_tokens.configuracion import (
 )
 from guarda_tokens.dependencias import verificar_dependencias
 from guarda_tokens.ecosistema import diagnosticar_ecosistema
+from guarda_tokens.estadisticas import (
+    bytes_json_salida,
+    estimar_baseline_archivo,
+    registrar_evento_ahorro,
+)
 from guarda_tokens.herramientas_ahorro import (
     buscar_json,
     consulta_sqlite_compacta,
@@ -179,7 +185,14 @@ class MotorArbolHibrido:
     def telemetria(self) -> dict[str, dict[str, int]]:
         return {k: dict(v) for k, v in sorted(self._telemetria.items())}
 
-    def ejecutar(self, nodo: str, payload: Any = None) -> dict[str, Any]:
+    def ejecutar(
+        self,
+        nodo: str,
+        payload: Any = None,
+        *,
+        origen: str = "motor",
+        registrar_stats: bool = True,
+    ) -> dict[str, Any]:
         handler = self._nodos.get(nodo)
         if handler is None:
             return {
@@ -188,6 +201,7 @@ class MotorArbolHibrido:
                 "nodos_validos": self.listar_nodos(),
             }
 
+        t0 = time.perf_counter()
         rep = reparar_json(payload if payload is not None else {})
         if not rep.get("ok"):
             self._telemetria[nodo]["llamadas"] += 1
@@ -204,18 +218,62 @@ class MotorArbolHibrido:
                 "sugerencia": 'Ejemplo: {"path": "archivo.py"}',
             }
 
-        res = handler(data)
+        metricas: dict[str, Any] = {}
+        if nodo == "test.verify":
+            res = verificar_rapido(
+                archivos_py=data.get("py"),
+                archivos_js=data.get("js"),
+                unittest_dir=data.get("unittest_dir"),
+                unittest_pattern=data.get("unittest_pattern"),
+                python_bin=data.get("python_bin"),
+                pythonpath=data.get("pythonpath"),
+                metricas=metricas,
+            )
+        else:
+            res = handler(data)
         if rep.get("reparado"):
             res = dict(res)
             res["json_reparado"] = rep.get("cambios", [])
 
+        ok = bool(res.get("ok", True))
+        cache_hit = bool(res.get("sin_cambios"))
+        bytes_sal = bytes_json_salida(res)
         t = self._telemetria[nodo]
         t["llamadas"] += 1
-        if not res.get("ok", True):
+        if not ok:
             t["errores"] += 1
-        if res.get("sin_cambios"):
+        if cache_hit:
             t["cache_hits"] += 1
-        t["bytes_salida"] += len(json.dumps(res, ensure_ascii=False).encode("utf-8"))
+        t["bytes_salida"] += bytes_sal
+
+        if registrar_stats:
+            dur_ms = int((time.perf_counter() - t0) * 1000)
+            b_base = bytes_sal
+            tipo_med = "solo_salida"
+            obj_hash = ""
+            if ok and nodo in ("fs.read", "code.symbols", "log.summary"):
+                b_base, tipo_med, obj_hash = estimar_baseline_archivo(
+                    nodo,
+                    data.get("path"),
+                    bytes_sal,
+                    cache_hit=cache_hit,
+                    start=int(data["start"]) if data.get("start") is not None else None,
+                    end=int(data["end"]) if data.get("end") is not None else None,
+                )
+            elif nodo == "test.verify" and "bytes_baseline" in metricas:
+                b_base = max(bytes_sal, int(metricas["bytes_baseline"]))
+                tipo_med = str(metricas.get("tipo_medicion") or "solo_salida")
+            registrar_evento_ahorro(
+                nodo,
+                origen=origen,
+                ok=ok,
+                cache_hit=cache_hit,
+                duracion_ms=dur_ms,
+                bytes_salida=bytes_sal,
+                bytes_baseline=b_base,
+                tipo_medicion=tipo_med,
+                objetivo_hash=obj_hash,
+            )
         return res
 
     # -- Hojas del arbol -----------------------------------------------------
@@ -274,6 +332,7 @@ class MotorArbolHibrido:
             unittest_dir=data.get("unittest_dir"),
             unittest_pattern=data.get("unittest_pattern"),
             python_bin=data.get("python_bin"),
+            pythonpath=data.get("pythonpath"),
         )
 
     def _nodo_log_summary(self, data: dict[str, Any]) -> dict[str, Any]:

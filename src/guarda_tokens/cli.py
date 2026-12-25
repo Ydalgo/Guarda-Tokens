@@ -8,12 +8,17 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from typing import Optional
+import time
+from pathlib import Path
+from typing import Any, Optional
 
 from guarda_tokens import __version__
 from guarda_tokens.actualizador import (
+    auto_actualizar_si_corresponde,
     auto_sincronizar_integraciones_si_desactualizadas,
     ejecutar_actualizacion,
+    ejecutar_desinstalacion,
+    ejecutar_setup,
 )
 from guarda_tokens.adaptadores import listar_adaptadores
 from guarda_tokens.api import iniciar_servidor_api, obtener_url_api_activa
@@ -25,6 +30,13 @@ from guarda_tokens.ecosistema import (
     diagnosticar_ecosistema,
     envolver_salida,
     obtener_version_info,
+)
+from guarda_tokens.estadisticas import (
+    bytes_json_salida,
+    estimar_baseline_archivo,
+    registrar_evento_ahorro,
+    reiniciar_estadisticas,
+    resumen_estadisticas,
 )
 from guarda_tokens.jobs import GestorJobs
 from guarda_tokens.json_reparador import reparar_json
@@ -82,6 +94,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_ver.add_argument("--unittest-dir", default=None)
     p_ver.add_argument("--unittest-pattern", default=None)
     p_ver.add_argument("--python-bin", default=None)
+    p_ver.add_argument("--pythonpath", action="append", default=None, help="Ruta extra para PYTHONPATH en unittest.")
 
     p_sql = sub.add_parser("sql", help="Consulta SELECT de solo lectura con salida JSON compacta.")
     p_sql.add_argument("db_path")
@@ -160,9 +173,35 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_inbox.add_argument("--conversation-id", default=None)
     p_inbox.add_argument("--clean", action="store_true")
 
+    p_stats = sub.add_parser(
+        "stats",
+        help="Muestra estadisticas persistentes en SQLite de tokens ahorrados por `gt`.",
+    )
+    p_stats.add_argument("--db-path", default=None, help="Ruta opcional de la BD SQLite de estadisticas.")
+    p_stats.add_argument("--days", type=int, default=None, help="Filtra los ultimos N dias.")
+    p_stats.add_argument("--op", default=None, help="Filtra por operacion (p. ej. fs.read, code.symbols).")
+    p_stats.add_argument("--recent", type=int, default=0, help="Incluye los ultimos N eventos registrados.")
+    p_stats.add_argument("--reset", action="store_true", help="Elimina los eventos de la BD de estadisticas.")
+
     sub.add_parser("deps", help="Verifica el registro canonico de dependencias.")
     sub.add_parser("version", help="Muestra version de gt y disponibilidad del ecosistema.")
     sub.add_parser("doctor", help="Diagnostica salud local de gt y conexion con gtm, norma y node.")
+
+    p_setup = sub.add_parser(
+        "setup",
+        help="Instala gt globalmente (no-editable), guarda puntero del repo e integra agentes locales.",
+    )
+    p_setup.add_argument("--project-root", default=None, help="Ruta opcional del repositorio clonado.")
+    p_setup.add_argument("--no-install", action="store_true", help="Omite la reinstalacion pip global.")
+    p_setup.add_argument("--no-integrations", action="store_true", help="Omite sincronizar integraciones.")
+
+    p_uninst = sub.add_parser(
+        "uninstall",
+        help="Desinstala integraciones, puntero y paquete global preservando datos salvo --purge.",
+    )
+    p_uninst.add_argument("--purge", action="store_true", help="Elimina tambien la carpeta de datos/estadisticas.")
+    p_uninst.add_argument("--dry-run", action="store_true", help="Simula la desinstalacion sin borrar nada.")
+    p_uninst.add_argument("--keep-package", action="store_true", help="Conserva el paquete pip instalado.")
 
     p_upd = sub.add_parser(
         "update",
@@ -174,6 +213,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         help="Solo comprueba estado sin modificar repos, paquetes ni integraciones.",
     )
     p_upd.add_argument("--no-pull", action="store_true", help="Omite git pull sobre el repositorio de gt.")
+    p_upd.add_argument(
+        "--no-reinstall",
+        action="store_true",
+        help="Omite la reinstalacion del wheel global no-editable tras actualizar.",
+    )
     p_upd.add_argument(
         "--no-integrations",
         action="store_true",
@@ -191,22 +235,73 @@ def main(argv: Optional[list[str]] = None) -> int:
     )
 
     args = parser.parse_args(argv)
+    t0 = time.perf_counter()
     if args.cmd == "symbols":
         res = mapa_simbolos(args.path)
+        b_sal = bytes_json_salida(res)
+        b_base, tipo_med, obj_hash = estimar_baseline_archivo("code.symbols", args.path, b_sal)
+        registrar_evento_ahorro(
+            "code.symbols",
+            origen="cli",
+            ok=bool(res.get("ok", True)),
+            duracion_ms=int((time.perf_counter() - t0) * 1000),
+            bytes_salida=b_sal,
+            bytes_baseline=b_base,
+            tipo_medicion=tipo_med,
+            objetivo_hash=obj_hash,
+        )
     elif args.cmd == "search":
         res = buscar_json(args.dir, args.pattern, limite=args.limit, extensiones=args.ext)
+        registrar_evento_ahorro(
+            "code.search",
+            origen="cli",
+            ok=bool(res.get("ok", True)),
+            duracion_ms=int((time.perf_counter() - t0) * 1000),
+            bytes_salida=bytes_json_salida(res),
+        )
     elif args.cmd == "log":
         res = resumen_log(args.path, lineas=args.lines)
+        b_sal = bytes_json_salida(res)
+        b_base, tipo_med, obj_hash = estimar_baseline_archivo("log.summary", args.path, b_sal)
+        registrar_evento_ahorro(
+            "log.summary",
+            origen="cli",
+            ok=bool(res.get("ok", True)),
+            duracion_ms=int((time.perf_counter() - t0) * 1000),
+            bytes_salida=b_sal,
+            bytes_baseline=b_base,
+            tipo_medicion=tipo_med,
+            objetivo_hash=obj_hash,
+        )
     elif args.cmd == "verify":
+        metricas: dict[str, Any] = {}
         res = verificar_rapido(
             archivos_py=args.py,
             archivos_js=args.js,
             unittest_dir=args.unittest_dir,
             unittest_pattern=args.unittest_pattern,
             python_bin=args.python_bin,
+            pythonpath=args.pythonpath,
+            metricas=metricas,
+        )
+        registrar_evento_ahorro(
+            "test.verify",
+            origen="cli",
+            ok=bool(res.get("ok", True)),
+            duracion_ms=int((time.perf_counter() - t0) * 1000),
+            bytes_salida=bytes_json_salida(res),
+            bytes_baseline=metricas.get("bytes_baseline"),
+            tipo_medicion=str(metricas.get("tipo_medicion") or "solo_salida"),
         )
     elif args.cmd == "sql":
         res = consulta_sqlite_compacta(args.db_path, args.query, limite=args.limit)
+        registrar_evento_ahorro(
+            "data.sql",
+            origen="cli",
+            ok=bool(res.get("ok", True)),
+            duracion_ms=int((time.perf_counter() - t0) * 1000),
+            bytes_salida=bytes_json_salida(res),
+        )
     elif args.cmd == "audit":
         if args.list_sources:
             res = {"ok": True, "adaptadores": listar_adaptadores()}
@@ -224,17 +319,42 @@ def main(argv: Optional[list[str]] = None) -> int:
                 res = {"ok": False, "error": str(exc)}
     elif args.cmd == "report":
         res = generar_informe_compacto(args.db_path, limite=args.limit)
+    elif args.cmd == "stats":
+        if args.reset:
+            res = reiniciar_estadisticas(args.db_path)
+        else:
+            res = resumen_estadisticas(
+                args.db_path,
+                dias=args.days,
+                operacion=args.op,
+                limite_recientes=args.recent,
+            )
     elif args.cmd == "format-json":
         res = reparar_json(args.texto)
+        registrar_evento_ahorro(
+            "format-json",
+            origen="cli",
+            ok=bool(res.get("ok", True)),
+            duracion_ms=int((time.perf_counter() - t0) * 1000),
+            bytes_salida=bytes_json_salida(res),
+        )
     elif args.cmd == "node":
-        res = MotorArbolHibrido().ejecutar(args.nodo, args.payload)
+        res = MotorArbolHibrido().ejecutar(args.nodo, args.payload, origen="cli")
     elif args.cmd == "read":
         res = MotorArbolHibrido().ejecutar(
             "fs.read",
             {"path": args.path, "start": args.start, "end": args.end, "etag": args.etag},
+            origen="cli",
         )
     elif args.cmd == "tree":
         res = listar_arbol_compacto(args.dir, max_depth=args.depth, limite=args.limit)
+        registrar_evento_ahorro(
+            "fs.tree",
+            origen="cli",
+            ok=bool(res.get("ok", True)),
+            duracion_ms=int((time.perf_counter() - t0) * 1000),
+            bytes_salida=bytes_json_salida(res),
+        )
     elif args.cmd == "job-inbox":
         res = GestorJobs().recoger_bandeja(conversation_id=args.conversation_id, limpiar=args.clean)
     elif args.cmd == "deps":
@@ -243,11 +363,24 @@ def main(argv: Optional[list[str]] = None) -> int:
         res = obtener_version_info()
     elif args.cmd == "doctor":
         res = diagnosticar_ecosistema()
+    elif args.cmd == "setup":
+        res = ejecutar_setup(
+            project_root=Path(args.project_root) if args.project_root else None,
+            install_package=not args.no_install,
+            update_integrations=not args.no_integrations,
+        )
+    elif args.cmd == "uninstall":
+        res = ejecutar_desinstalacion(
+            purge=args.purge,
+            dry_run=args.dry_run,
+            remove_package=not args.keep_package,
+        )
     elif args.cmd == "update":
         res = ejecutar_actualizacion(
             check_only=args.check,
             pull=not args.no_pull,
             update_integrations=not args.no_integrations,
+            reinstall_package=not args.no_reinstall,
             sync_ecosystem=args.sync_ecosystem,
             tools_dir=args.tools_dir,
         )
@@ -265,8 +398,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     else:
         return 1
 
-    if args.cmd not in ("update", "version", "doctor"):
+    if args.cmd not in ("setup", "update", "uninstall", "version", "doctor"):
         auto_sincronizar_integraciones_si_desactualizadas()
+        auto_actualizar_si_corresponde()
 
     ok = bool(res.get("ok", True))
     salida = envolver_salida(res, comando=args.cmd, version=__version__) if args.envelope else res

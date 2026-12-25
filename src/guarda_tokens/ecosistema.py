@@ -20,13 +20,18 @@ from pathlib import Path
 from typing import Any
 
 from guarda_tokens import __version__
-from guarda_tokens.actualizador import auto_sincronizar_integraciones_si_desactualizadas
+from guarda_tokens.actualizador import (
+    auto_sincronizar_integraciones_si_desactualizadas,
+    detectar_raiz_proyecto,
+)
 from guarda_tokens.configuracion import (
     RUTA_ALMACEN_CRUDO,
     RUTA_DATOS_DEFECTO,
     RUTA_DB_AUDITOR,
     RUTA_DIR_JOBS,
+    ruta_config_usuario,
 )
+from guarda_tokens.estadisticas import resolver_ruta_db_estadisticas
 from guarda_tokens.dependencias import HERRAMIENTAS_EXTERNAS_OPCIONALES
 
 SCHEMA_ECOSISTEMA = "gt/v1"
@@ -125,6 +130,10 @@ def diagnosticar_ecosistema() -> dict[str, Any]:
     integraciones_actualizadas = [
         item["agente"] for item in integraciones if item.get("accion") == "actualizado"
     ]
+    pkg_file = Path(__file__).resolve()
+    en_site_packages = "site-packages" in pkg_file.parts or "dist-packages" in pkg_file.parts
+    raiz_proyecto = detectar_raiz_proyecto()
+    stats_db = resolver_ruta_db_estadisticas()
 
     ok = python_ok and datos_escribible and jobs_escribible
     return {
@@ -134,6 +143,13 @@ def diagnosticar_ecosistema() -> dict[str, Any]:
         "version": __version__,
         "python": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
         "plataforma": platform.system(),
+        "instalacion": {
+            "modo": "global_no_editable" if en_site_packages else "editable_o_fuente",
+            "paquete_ruta": str(pkg_file.parent),
+            "project_root": str(raiz_proyecto),
+            "project_root_valido": (raiz_proyecto / "pyproject.toml").is_file(),
+            "config_usuario": str(ruta_config_usuario()),
+        },
         "rutas": {
             "datos": str(RUTA_DATOS_DEFECTO),
             "datos_escribible": datos_escribible,
@@ -141,6 +157,8 @@ def diagnosticar_ecosistema() -> dict[str, Any]:
             "jobs_escribible": jobs_escribible,
             "auditor_db_existe": RUTA_DB_AUDITOR.is_file(),
             "almacen_crudo_existe": RUTA_ALMACEN_CRUDO.is_file(),
+            "estadisticas_db": str(stats_db),
+            "estadisticas_db_existe": stats_db.is_file(),
         },
         "herramientas": herramientas,
         "integraciones": integraciones,

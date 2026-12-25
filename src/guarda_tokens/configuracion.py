@@ -11,10 +11,41 @@ entorno `GT_*`) y utilidades base sin acoplamiento entre modulos de dominio
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any, Optional
+
+# ---------------------------------------------------------------------------
+# Carpetas de usuario (separacion codigo vs datos, compatible Windows/Linux)
+# ---------------------------------------------------------------------------
+
+
+def dir_datos_usuario() -> Path:
+    """Devuelve la carpeta estandar de datos del usuario (override: `GT_USER_DATA_DIR`)."""
+    env_dir = os.environ.get("GT_USER_DATA_DIR")
+    if env_dir and env_dir.strip():
+        return Path(env_dir)
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA")
+        if base and base.strip():
+            return Path(base) / "guarda-tokens"
+    return Path.home() / ".local" / "share" / "guarda-tokens"
+
+
+def dir_config_usuario() -> Path:
+    """Devuelve la carpeta estandar de configuracion del usuario (override: `GT_CONFIG_DIR`)."""
+    env_dir = os.environ.get("GT_CONFIG_DIR")
+    if env_dir and env_dir.strip():
+        return Path(env_dir)
+    if os.name == "nt":
+        base = os.environ.get("APPDATA") or os.environ.get("LOCALAPPDATA")
+        if base and base.strip():
+            return Path(base) / "guarda-tokens"
+    return Path.home() / ".config" / "guarda-tokens"
+
 
 # ---------------------------------------------------------------------------
 # Rutas por defecto (con overrides opcionales por variable de entorno)
@@ -24,6 +55,16 @@ RUTA_DATOS_DEFECTO = Path(os.environ.get("GT_DATA_DIR") or "datos")
 RUTA_DB_AUDITOR = Path(os.environ.get("GT_AUDIT_DB") or (RUTA_DATOS_DEFECTO / "historico_prompts.db"))
 RUTA_ALMACEN_CRUDO = Path(os.environ.get("GT_RAW_DB") or (RUTA_DATOS_DEFECTO / "almacen_crudo.db"))
 RUTA_DIR_JOBS = Path(os.environ.get("GT_JOBS_DIR") or (RUTA_DATOS_DEFECTO / "jobs"))
+RUTA_CONFIG_USUARIO = dir_config_usuario() / "config.json"
+RUTA_DB_ESTADISTICAS = Path(
+    os.environ.get("GT_STATS_DB") or (dir_datos_usuario() / "estadisticas_ahorro.db")
+)
+ESTADISTICAS_ACTIVAS = os.environ.get("GT_STATS_ENABLED", "1").strip().lower() not in (
+    "0",
+    "false",
+    "no",
+    "off",
+)
 
 RUTA_BRAIN_ANTIGRAVITY = Path.home() / ".gemini" / "antigravity" / "brain"
 RUTA_CLAUDE_DEFECTO = Path.home() / ".claude" / "projects"
@@ -109,3 +150,46 @@ def abrir_sqlite_ro(ruta: Path) -> sqlite3.Connection:
     """Abre una base SQLite estrictamente en modo solo lectura."""
     uri = f"file:{Path(ruta).resolve()}?mode=ro"
     return sqlite3.connect(uri, uri=True)
+
+
+def ruta_config_usuario() -> Path:
+    """Resuelve la ruta efectiva de `config.json` del usuario."""
+    return dir_config_usuario() / "config.json"
+
+
+def leer_config_usuario(ruta: Optional[Path] = None) -> dict[str, Any]:
+    """Lee la configuracion persistente del usuario; devuelve `{}` si no existe o es invalida."""
+    p = ruta or ruta_config_usuario()
+    try:
+        if not p.is_file():
+            return {}
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def guardar_config_usuario(datos: dict[str, Any], ruta: Optional[Path] = None) -> bool:
+    """Actualiza la configuracion persistente del usuario de forma segura."""
+    p = ruta or ruta_config_usuario()
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        actual = leer_config_usuario(p)
+        actual.update(datos)
+        p.write_text(json.dumps(actual, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        return True
+    except OSError:
+        return False
+
+
+def obtener_project_root(fallback_file: Optional[Path] = None) -> Path:
+    """Resuelve la raiz del repositorio origen (`GT_PROJECT_ROOT` -> `config.json` -> fallback)."""
+    env_root = os.environ.get("GT_PROJECT_ROOT")
+    if env_root and env_root.strip():
+        return Path(env_root).expanduser()
+    cfg = leer_config_usuario()
+    cfg_root = cfg.get("project_root")
+    if cfg_root and isinstance(cfg_root, str) and cfg_root.strip():
+        return Path(cfg_root).expanduser()
+    ref = Path(fallback_file).resolve() if fallback_file is not None else Path(__file__).resolve()
+    return ref.parents[2]

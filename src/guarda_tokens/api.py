@@ -8,6 +8,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -27,6 +28,12 @@ from guarda_tokens.configuracion import (
     SYNC_WAIT_MS_DEFECTO,
 )
 from guarda_tokens.ecosistema import diagnosticar_ecosistema
+from guarda_tokens.estadisticas import (
+    bytes_json_salida,
+    estimar_baseline_archivo,
+    registrar_evento_ahorro,
+    resumen_estadisticas,
+)
 from guarda_tokens.jobs import GestorJobs
 from guarda_tokens.json_reparador import reparar_json
 from guarda_tokens.herramientas_ahorro import (
@@ -82,24 +89,72 @@ class HandlerGuardaTokens(BaseHTTPRequestHandler):
             self._enviar_json(HTTPStatus.OK, diagnosticar_ecosistema())
             return
         if ruta == "/api/symbols":
+            t0 = time.perf_counter()
             path = (qs.get("path") or [""])[0]
-            self._enviar_json(HTTPStatus.OK, mapa_simbolos(path))
+            res = mapa_simbolos(path)
+            b_sal = bytes_json_salida(res)
+            b_base, tipo_med, obj_hash = estimar_baseline_archivo("code.symbols", path, b_sal)
+            registrar_evento_ahorro(
+                "code.symbols",
+                origen="api",
+                ok=bool(res.get("ok", True)),
+                duracion_ms=int((time.perf_counter() - t0) * 1000),
+                bytes_salida=b_sal,
+                bytes_baseline=b_base,
+                tipo_medicion=tipo_med,
+                objetivo_hash=obj_hash,
+            )
+            self._enviar_json(HTTPStatus.OK, res)
             return
         if ruta == "/api/search":
+            t0 = time.perf_counter()
             d = (qs.get("dir") or ["."])[0]
             pat = (qs.get("pattern") or [""])[0]
             lim = int((qs.get("limit") or ["25"])[0] or 25)
-            self._enviar_json(HTTPStatus.OK, buscar_json(d, pat, limite=lim))
+            res = buscar_json(d, pat, limite=lim)
+            registrar_evento_ahorro(
+                "code.search",
+                origen="api",
+                ok=bool(res.get("ok", True)),
+                duracion_ms=int((time.perf_counter() - t0) * 1000),
+                bytes_salida=bytes_json_salida(res),
+            )
+            self._enviar_json(HTTPStatus.OK, res)
             return
         if ruta == "/api/log":
+            t0 = time.perf_counter()
             path = (qs.get("path") or [""])[0]
             lineas = int((qs.get("lines") or ["25"])[0] or 25)
-            self._enviar_json(HTTPStatus.OK, resumen_log(path, lineas=lineas))
+            res = resumen_log(path, lineas=lineas)
+            b_sal = bytes_json_salida(res)
+            b_base, tipo_med, obj_hash = estimar_baseline_archivo("log.summary", path, b_sal)
+            registrar_evento_ahorro(
+                "log.summary",
+                origen="api",
+                ok=bool(res.get("ok", True)),
+                duracion_ms=int((time.perf_counter() - t0) * 1000),
+                bytes_salida=b_sal,
+                bytes_baseline=b_base,
+                tipo_medicion=tipo_med,
+                objetivo_hash=obj_hash,
+            )
+            self._enviar_json(HTTPStatus.OK, res)
             return
         if ruta == "/api/report":
             db_path = (qs.get("db_path") or [None])[0]
             lim = int((qs.get("limit") or ["12"])[0] or 12)
             self._enviar_json(HTTPStatus.OK, generar_informe_compacto(db_path, limite=lim))
+            return
+        if ruta == "/api/stats":
+            db_path = (qs.get("db_path") or [None])[0]
+            dias_raw = (qs.get("days") or [None])[0]
+            dias = int(dias_raw) if dias_raw else None
+            op = (qs.get("op") or [None])[0]
+            rec = int((qs.get("recent") or ["0"])[0] or 0)
+            self._enviar_json(
+                HTTPStatus.OK,
+                resumen_estadisticas(db_path, dias=dias, operacion=op, limite_recientes=rec),
+            )
             return
         if ruta == "/api/nodes":
             self._enviar_json(HTTPStatus.OK, {"ok": True, "nodos": self.motor.listar_nodos()})
@@ -118,7 +173,15 @@ class HandlerGuardaTokens(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         ruta = urlparse(self.path).path
         if ruta == "/api/format-json":
+            t0 = time.perf_counter()
             res = reparar_json(self._leer_texto())
+            registrar_evento_ahorro(
+                "format-json",
+                origen="api",
+                ok=bool(res.get("ok", True)),
+                duracion_ms=int((time.perf_counter() - t0) * 1000),
+                bytes_salida=bytes_json_salida(res),
+            )
             self._enviar_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST, res)
             return
 
@@ -131,14 +194,14 @@ class HandlerGuardaTokens(BaseHTTPRequestHandler):
         if ruta == "/api/node":
             nodo = str(body.get("node") or "")
             payload = body.get("payload") if "payload" in body else {}
-            res = self.motor.ejecutar(nodo, payload)
+            res = self.motor.ejecutar(nodo, payload, origen="api")
             self._enviar_json(HTTPStatus.OK if res.get("ok", True) else HTTPStatus.BAD_REQUEST, res)
             return
         if ruta == "/api/job":
             nodo = str(body.get("node") or "")
             payload = body.get("payload") if "payload" in body else {}
             res = self.gestor_jobs.ejecutar_o_encolar(
-                lambda: self.motor.ejecutar(nodo, payload),
+                lambda: self.motor.ejecutar(nodo, payload, origen="job"),
                 nodo=nodo,
                 conversation_id=str(body.get("conversation_id") or ""),
                 etiqueta_prompt=str(body.get("etiqueta_prompt") or ""),
@@ -160,12 +223,25 @@ class HandlerGuardaTokens(BaseHTTPRequestHandler):
             self._enviar_json(HTTPStatus.OK if res.get("ok", True) else HTTPStatus.BAD_REQUEST, res)
             return
         if ruta == "/api/verify":
+            t0 = time.perf_counter()
+            metricas: dict[str, Any] = {}
             res = verificar_rapido(
                 archivos_py=body.get("py"),
                 archivos_js=body.get("js"),
                 unittest_dir=body.get("unittest_dir"),
                 unittest_pattern=body.get("unittest_pattern"),
                 python_bin=body.get("python_bin"),
+                pythonpath=body.get("pythonpath"),
+                metricas=metricas,
+            )
+            registrar_evento_ahorro(
+                "test.verify",
+                origen="api",
+                ok=bool(res.get("ok", True)),
+                duracion_ms=int((time.perf_counter() - t0) * 1000),
+                bytes_salida=bytes_json_salida(res),
+                bytes_baseline=metricas.get("bytes_baseline"),
+                tipo_medicion=str(metricas.get("tipo_medicion") or "solo_salida"),
             )
             self._enviar_json(HTTPStatus.OK, res)
             return
@@ -185,10 +261,18 @@ class HandlerGuardaTokens(BaseHTTPRequestHandler):
             self._enviar_json(HTTPStatus.OK, res)
             return
         if ruta == "/api/sql":
+            t0 = time.perf_counter()
             res = consulta_sqlite_compacta(
                 ruta_db=str(body.get("db_path") or ""),
                 query=str(body.get("query") or ""),
                 limite=int(body.get("limit") or 20),
+            )
+            registrar_evento_ahorro(
+                "data.sql",
+                origen="api",
+                ok=bool(res.get("ok", True)),
+                duracion_ms=int((time.perf_counter() - t0) * 1000),
+                bytes_salida=bytes_json_salida(res),
             )
             self._enviar_json(HTTPStatus.OK, res)
             return

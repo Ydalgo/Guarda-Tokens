@@ -52,6 +52,10 @@ MODULOS_INTERNOS: dict[str, dict[str, str]] = {
         "capa": "persistencia",
         "responsabilidad": "Almacen SQLite crudo idempotente y captura de DDL en modo solo lectura sobre fuentes.",
     },
+    "estadisticas": {
+        "capa": "persistencia",
+        "responsabilidad": "Registro estadistico SQLite del ahorro real de tokens en cada uso de `gt` (`gt stats`, `/api/stats`).",
+    },
     "json_reparador": {
         "capa": "nucleo",
         "responsabilidad": "Reparacion determinista de JSON casi valido y validacion de esquemas con errores accionables.",

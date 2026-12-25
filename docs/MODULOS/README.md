@@ -10,6 +10,7 @@ Indice de modulos de `src/guarda_tokens/`.
 - `adaptadores.py` — Contrato normalizado multi-agente (`AdaptadorAntigravity` y `AdaptadorOpenCode` reales; `AdaptadorClaudeCode` preparado).
 - `auditor.py` — Auditoria SQLite con tokens reales y modo `--privacy-strict`.
 - `almacen_crudo.py` — Almacen SQLite crudo idempotente (`datos/almacen_crudo.db`, ignorado en Git).
+- `estadisticas.py` — Registro estadistico SQLite del ahorro real de tokens en cada uso de `gt` (`~/.guarda-tokens/estadisticas_ahorro.db`, `gt stats`, `/api/stats`).
 - `herramientas_ahorro.py` — Micro-herramientas JSON compactas (`symbols`, `search`, `log`, `verify`, `sql`).
 - `api.py` — API HTTP JSON local ligera.
 - `cli.py` — Interfaz de linea de comandos `gt`.

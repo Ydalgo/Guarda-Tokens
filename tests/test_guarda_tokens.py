@@ -100,6 +100,30 @@ class TestGuardaTokens(unittest.TestCase):
             res = verificar_rapido(archivos_py=[str(py)])
             self.assertTrue(res["ok"])
 
+            # Autodeteccion de src/ y soporte de pythonpath explicito en unittest
+            proj = Path(tmp) / "proj"
+            (proj / "src").mkdir(parents=True)
+            (proj / "tests").mkdir(parents=True)
+            extra = Path(tmp) / "extra_lib"
+            extra.mkdir()
+            (proj / "src" / "mi_pkg_gt.py").write_text("VALOR = 42\n", encoding="utf-8")
+            (extra / "mi_extra_gt.py").write_text("EXTRA = 7\n", encoding="utf-8")
+            (proj / "tests" / "test_mi_pkg_gt.py").write_text(
+                "import unittest\n"
+                "import mi_pkg_gt\n"
+                "import mi_extra_gt\n"
+                "class T(unittest.TestCase):\n"
+                "    def test_ok(self):\n"
+                "        self.assertEqual(mi_pkg_gt.VALOR + mi_extra_gt.EXTRA, 49)\n",
+                encoding="utf-8",
+            )
+            res_ut = verificar_rapido(
+                unittest_dir=str(proj / "tests"),
+                unittest_pattern="test_*.py",
+                pythonpath=[str(extra)],
+            )
+            self.assertTrue(res_ut["ok"], msg=str(res_ut))
+
     def test_auditor_sqlite_y_sql_compacto(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             brain = Path(tmp) / "brain"
@@ -822,6 +846,329 @@ class TestGuardaTokens(unittest.TestCase):
                 adaptado.server_close()
         finally:
             ocupante.server_close()
+
+    def test_estadisticas_sqlite_ahorro_real_cache_y_privacidad(self) -> None:
+        from guarda_tokens.cli import main as cli_main
+        from guarda_tokens.estadisticas import (
+            registrar_evento_ahorro,
+            reiniciar_estadisticas,
+            resumen_estadisticas,
+        )
+        from unittest.mock import patch
+        import io
+        import contextlib
+        import json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stats_db = root / "stats.db"
+            # Archivo suficientemente grande para ahorrar tokens reales al leer rango/simbolos
+            contenido = "\n".join(
+                [f"def fn_{i}(x: int) -> int:\n    return x + {i}" for i in range(60)]
+            )
+            src = root / "grande.py"
+            src.write_text(contenido, encoding="utf-8")
+
+            env = {"GT_STATS_DB": str(stats_db), "GT_STATS_ENABLED": "1"}
+            with patch.dict(os.environ, env, clear=False):
+                motor = MotorArbolHibrido()
+                # 1. Lectura de rango corto -> ahorro real frente al archivo completo
+                r1 = motor.ejecutar("fs.read", {"path": str(src), "start": 1, "end": 4}, origen="motor")
+                self.assertTrue(r1["ok"])
+                self.assertFalse(r1["sin_cambios"])
+
+                # 2. Relectura con ETag -> cache hit y ahorro real
+                r2 = motor.ejecutar(
+                    "fs.read",
+                    {"path": str(src), "start": 1, "end": 4, "etag": r1["etag"]},
+                    origen="motor",
+                )
+                self.assertTrue(r2["ok"])
+                self.assertTrue(r2["sin_cambios"])
+
+                # 3. CLI `gt symbols` -> registra en la misma BD
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = cli_main(["symbols", str(src)])
+                self.assertEqual(rc, 0)
+
+                # 4. Evento sin baseline objetivo -> tipo solo_salida (no infla ahorro)
+                self.assertTrue(
+                    registrar_evento_ahorro(
+                        "code.search",
+                        origen="cli",
+                        bytes_salida=120,
+                        tipo_medicion="solo_salida",
+                    )
+                )
+
+                # 5. Comprobar resumen estadistico completo
+                res = resumen_estadisticas(stats_db, limite_recientes=10)
+                self.assertTrue(res["ok"])
+                self.assertTrue(res["db_existe"])
+                rsum = res["resumen"]
+                self.assertEqual(rsum["llamadas"], 4)
+                self.assertEqual(rsum["cache_hits"], 1)
+                self.assertEqual(rsum["llamadas_medidas"], 3)
+                self.assertGreater(rsum["tokens_ahorrados"], 0)
+                self.assertGreater(rsum["pct_ahorro_medido"], 0.0)
+                self.assertEqual(len(res["recientes"]), 4)
+                self.assertIn("fs.read", [o["operacion"] for o in res["por_operacion"]])
+                self.assertIn("code.symbols", [o["operacion"] for o in res["por_operacion"]])
+
+                # 6. Filtro por operacion
+                solo_read = resumen_estadisticas(stats_db, operacion="fs.read")
+                self.assertEqual(solo_read["resumen"]["llamadas"], 2)
+
+                # 7. Privacidad: la BD no contiene el contenido literal del archivo
+                crudo_db = stats_db.read_bytes()
+                self.assertNotIn(b"return x + 59", crudo_db)
+
+                # 8. CLI `gt stats` y `--reset`
+                buf_stats = io.StringIO()
+                with contextlib.redirect_stdout(buf_stats):
+                    rc_s = cli_main(["--compact", "stats", "--db-path", str(stats_db), "--recent", "2"])
+                self.assertEqual(rc_s, 0)
+                parsed = json.loads(buf_stats.getvalue())
+                self.assertTrue(parsed["ok"])
+                self.assertEqual(parsed["resumen"]["llamadas"], 4)
+                self.assertEqual(len(parsed["recientes"]), 2)
+
+                rst = reiniciar_estadisticas(stats_db)
+                self.assertTrue(rst["ok"])
+                self.assertEqual(rst["eliminados"], 4)
+                vacio = resumen_estadisticas(stats_db)
+                self.assertEqual(vacio["resumen"]["llamadas"], 0)
+
+    def test_puntero_project_root_y_rutas_usuario(self) -> None:
+        from unittest.mock import patch
+        from guarda_tokens.actualizador import detectar_raiz_proyecto
+        from guarda_tokens.configuracion import (
+            guardar_config_usuario,
+            leer_config_usuario,
+            obtener_project_root,
+        )
+        from guarda_tokens.estadisticas import resolver_ruta_db_estadisticas
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_dir = root / "cfg"
+            data_dir = root / "data"
+            fake_repo = root / "mi_repo"
+            fake_repo.mkdir()
+
+            with patch.dict(
+                os.environ,
+                {
+                    "GT_CONFIG_DIR": str(cfg_dir),
+                    "GT_USER_DATA_DIR": str(data_dir),
+                    "GT_PROJECT_ROOT": "",
+                    "GT_STATS_DB": "",
+                },
+                clear=False,
+            ):
+                # Persistir puntero en config.json de usuario
+                self.assertTrue(guardar_config_usuario({"project_root": str(fake_repo)}))
+                self.assertEqual(leer_config_usuario()["project_root"], str(fake_repo))
+                self.assertEqual(obtener_project_root(), fake_repo)
+                self.assertEqual(detectar_raiz_proyecto(), fake_repo)
+
+                # GT_PROJECT_ROOT tiene prioridad sobre config.json
+                override = root / "override_repo"
+                with patch.dict(os.environ, {"GT_PROJECT_ROOT": str(override)}, clear=False):
+                    self.assertEqual(detectar_raiz_proyecto(), override)
+
+                # Separacion de datos de usuario
+                self.assertEqual(
+                    resolver_ruta_db_estadisticas(),
+                    data_dir / "estadisticas_ahorro.db",
+                )
+
+    def test_ciclo_vida_global_setup_update_doctor_uninstall(self) -> None:
+        from unittest.mock import patch
+        from guarda_tokens.actualizador import (
+            ejecutar_actualizacion,
+            ejecutar_desinstalacion,
+            ejecutar_setup,
+        )
+        from guarda_tokens.configuracion import leer_config_usuario
+        from guarda_tokens.ecosistema import diagnosticar_ecosistema
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "Guarda-Tokens"
+            (repo / ".git").mkdir(parents=True)
+            (repo / "src" / "guarda_tokens").mkdir(parents=True)
+            (repo / "recursos" / "integraciones" / "antigravity").mkdir(parents=True)
+            (repo / "pyproject.toml").write_text('[project]\nname = "guarda-tokens"\nversion = "1.2.3"\n', encoding="utf-8")
+            (repo / "src" / "guarda_tokens" / "__init__.py").write_text('__version__ = "1.2.3"\n', encoding="utf-8")
+            (repo / "recursos" / "integraciones" / "antigravity" / "AGENTS_RULE.md").write_text(
+                "# Regla `gt`\n", encoding="utf-8"
+            )
+
+            home = root / "home"
+            (home / ".gemini").mkdir(parents=True)
+            cfg_dir = root / "cfg"
+            data_dir = root / "data"
+            data_dir.mkdir(parents=True)
+            stats_file = data_dir / "estadisticas_ahorro.db"
+            stats_file.write_bytes(b"sqlite-placeholder")
+
+            comandos_ejecutados: list[list[str]] = []
+
+            def fake_run_cmd(args: list[str], **_kwargs: object) -> tuple[int, str, str]:
+                comandos_ejecutados.append(list(args))
+                if args and "git" in args[0]:
+                    return 0, "Already up to date.", ""
+                return 0, "ok", ""
+
+            with patch.dict(
+                os.environ,
+                {
+                    "GT_CONFIG_DIR": str(cfg_dir),
+                    "GT_USER_DATA_DIR": str(data_dir),
+                    "GT_PROJECT_ROOT": "",
+                    "GT_STATS_DB": "",
+                    "GT_NO_AUTO_INTEGRATIONS": "1",
+                },
+                clear=False,
+            ), patch("guarda_tokens.actualizador._run_cmd", side_effect=fake_run_cmd):
+                # 1. SETUP: guarda puntero, instala wheel no-editable y sincroniza integracion
+                r_setup = ejecutar_setup(project_root=repo, home=home)
+                self.assertTrue(r_setup["ok"])
+                self.assertTrue(r_setup["puntero_guardado"])
+                self.assertEqual(leer_config_usuario()["project_root"], str(repo.resolve()))
+                self.assertTrue(r_setup["paquete_global"]["reinstalado"])
+                self.assertEqual(r_setup["paquete_global"]["modo"], "no-editable")
+                self.assertTrue(
+                    any("pip" in c and "install" in c and "." in c and "-e" not in c for c in comandos_ejecutados)
+                )
+                plugin_dir = home / ".gemini" / "config" / "plugins" / "guarda-tokens"
+                self.assertTrue(plugin_dir.is_dir())
+
+                # 2. UPDATE: hace git pull y reinstala wheel no-editable
+                comandos_ejecutados.clear()
+                r_upd = ejecutar_actualizacion(
+                    project_root=repo,
+                    check_only=False,
+                    pull=True,
+                    reinstall_package=True,
+                    home=home,
+                )
+                self.assertTrue(r_upd["ok"])
+                self.assertTrue(r_upd["paquete_global"]["reinstalado"])
+                self.assertTrue(any("git" in c[0] for c in comandos_ejecutados))
+                self.assertTrue(
+                    any("pip" in c and "install" in c and "." in c and "-e" not in c for c in comandos_ejecutados)
+                )
+
+                # 2b. UPDATE --no-reinstall: omite pip
+                comandos_ejecutados.clear()
+                r_upd_no = ejecutar_actualizacion(
+                    project_root=repo,
+                    check_only=False,
+                    pull=True,
+                    reinstall_package=False,
+                    home=home,
+                )
+                self.assertTrue(r_upd_no["ok"])
+                self.assertTrue(r_upd_no["paquete_global"].get("skipped"))
+                self.assertFalse(any("pip" in c for c in comandos_ejecutados))
+
+                # 3. DOCTOR: reporta instalacion, project_root y estadisticas_db
+                doc = diagnosticar_ecosistema()
+                self.assertIn("instalacion", doc)
+                self.assertEqual(doc["instalacion"]["project_root"], str(repo.resolve()))
+                self.assertTrue(doc["instalacion"]["project_root_valido"])
+                self.assertTrue(doc["rutas"]["estadisticas_db_existe"])
+
+                # 4a. UNINSTALL --dry-run: no borra nada
+                comandos_ejecutados.clear()
+                r_dry = ejecutar_desinstalacion(dry_run=True, purge=True, home=home)
+                self.assertTrue(r_dry["ok"])
+                self.assertTrue(plugin_dir.is_dir())
+                self.assertTrue(stats_file.is_file())
+                self.assertFalse(comandos_ejecutados)
+
+                # 4b. UNINSTALL sin --purge: borra plugin/config y desinstala pip, preserva datos
+                r_un = ejecutar_desinstalacion(dry_run=False, purge=False, home=home)
+                self.assertTrue(r_un["ok"])
+                self.assertFalse(plugin_dir.exists())
+                self.assertTrue(r_un["config_eliminado"])
+                self.assertFalse(r_un["datos_eliminados"])
+                self.assertTrue(stats_file.is_file())
+                self.assertTrue(any("uninstall" in c for c in comandos_ejecutados))
+
+                # 4c. UNINSTALL --purge: borra tambien la carpeta de datos
+                r_purge = ejecutar_desinstalacion(dry_run=False, purge=True, remove_package=False, home=home)
+                self.assertTrue(r_purge["ok"])
+                self.assertTrue(r_purge["datos_eliminados"])
+                self.assertFalse(data_dir.exists())
+
+    def test_auto_update_ttl_24h(self) -> None:
+        from datetime import datetime, timedelta, timezone
+        from unittest.mock import patch
+        from guarda_tokens.actualizador import auto_actualizar_si_corresponde
+        from guarda_tokens.configuracion import guardar_config_usuario, leer_config_usuario
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "Guarda-Tokens"
+            (repo / ".git").mkdir(parents=True)
+            (repo / "src" / "guarda_tokens").mkdir(parents=True)
+            (repo / "pyproject.toml").write_text('[project]\nname = "guarda-tokens"\nversion = "1.2.3"\n', encoding="utf-8")
+            (repo / "src" / "guarda_tokens" / "__init__.py").write_text('__version__ = "1.2.3"\n', encoding="utf-8")
+            cfg_dir = root / "cfg"
+            home = root / "home"
+            calls: list[list[str]] = []
+            behind = ["0"]
+
+            def fake_run_cmd(args: list[str], **_kwargs: object) -> tuple[int, str, str]:
+                calls.append(list(args))
+                if args[:2] == ["git", "rev-list"]:
+                    return 0, behind[0], ""
+                if args[:2] == ["git", "pull"]:
+                    return 0, "Already up to date.", ""
+                return 0, "ok", ""
+
+            base_env = {
+                "GT_CONFIG_DIR": str(cfg_dir),
+                "GT_PROJECT_ROOT": str(repo),
+                "GT_NO_AUTO_UPDATE": "0",
+                "GT_NO_AUTO_INTEGRATIONS": "1",
+            }
+            with patch.dict(os.environ, base_env, clear=False), patch(
+                "guarda_tokens.actualizador._run_cmd", side_effect=fake_run_cmd
+            ):
+                # 1. Sin timestamp previo -> comprueba y guarda ultimo_auto_update
+                r1 = auto_actualizar_si_corresponde(project_root=repo, home=home)
+                self.assertTrue(r1["ok"])
+                self.assertEqual(r1["accion"], "al_dia")
+                self.assertIn("ultimo_auto_update", leer_config_usuario())
+                self.assertTrue(calls)
+
+                # 2. Llamada inmediata -> omitida por TTL de 24h (sin red)
+                calls.clear()
+                r2 = auto_actualizar_si_corresponde(project_root=repo, home=home)
+                self.assertEqual(r2["accion"], "omitido_ttl")
+                self.assertFalse(calls)
+
+                # 3. Timestamp antiguo (>24h) + 2 commits pendientes -> pull + reinstalacion no-editable
+                viejo = (datetime.now(timezone.utc) - timedelta(hours=25)).isoformat()
+                guardar_config_usuario({"ultimo_auto_update": viejo})
+                behind[0] = "2"
+                r3 = auto_actualizar_si_corresponde(project_root=repo, home=home)
+                self.assertTrue(r3["ok"])
+                self.assertEqual(r3["accion"], "actualizado")
+                self.assertTrue(any(c[:2] == ["git", "pull"] for c in calls))
+                self.assertTrue(any("pip" in c and "install" in c and "-e" not in c for c in calls))
+
+                # 4. Opt-out via GT_NO_AUTO_UPDATE=1
+                calls.clear()
+                with patch.dict(os.environ, {"GT_NO_AUTO_UPDATE": "1"}, clear=False):
+                    r4 = auto_actualizar_si_corresponde(project_root=repo, home=home)
+                    self.assertEqual(r4["accion"], "desactivado")
+                    self.assertFalse(calls)
 
 
 if __name__ == "__main__":

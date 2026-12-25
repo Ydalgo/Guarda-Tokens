@@ -2,6 +2,31 @@
 
 ## [Sin publicar]
 
+### Instalacion global no-editable, puntero `GT_PROJECT_ROOT` y datos separados
+- Anadidas utilidades de rutas de usuario (`dir_datos_usuario()`, `dir_config_usuario()`, `leer_config_usuario()`, `guardar_config_usuario()`, `obtener_project_root()`) en [`src/guarda_tokens/configuracion.py`](../../src/guarda_tokens/configuracion.py) siguiendo el mismo patron de `gtm`: codigo en `site-packages` (no-editable) y datos en `%LOCALAPPDATA%\guarda-tokens` (Windows) / `~/.local/share/guarda-tokens` (Linux/macOS), overrideables con `GT_USER_DATA_DIR`, `GT_CONFIG_DIR`, `GT_PROJECT_ROOT` y `GT_STATS_DB`.
+- Actualizado [`src/guarda_tokens/actualizador.py`](../../src/guarda_tokens/actualizador.py): `detectar_raiz_proyecto()` usa el puntero persistente (`GT_PROJECT_ROOT` -> `config.json` -> fallback) y `ejecutar_actualizacion()` persiste `project_root` y reinstala automaticamente el wheel global **no-editable** (`pip install . --no-build-isolation --no-deps`) tras actualizar.
+- Optimizado [`src/guarda_tokens/estadisticas.py`](../../src/guarda_tokens/estadisticas.py) con `timeout=0.5` para fallo rapido en sandboxes sin escritura y fallback de lectura `?mode=ro&immutable=1` cuando SQLite WAL no puede abrir `-shm`.
+- Anadida prueba `test_puntero_project_root_y_rutas_usuario` en [`tests/test_guarda_tokens.py`](../../tests/test_guarda_tokens.py).
+
+### Ciclo de vida unificado de 4 operaciones (`gt setup`, `gt update`, `gt doctor`, `gt uninstall`)
+- Anadidas `ejecutar_setup()` y `ejecutar_desinstalacion()` en [`src/guarda_tokens/actualizador.py`](../../src/guarda_tokens/actualizador.py) y expuestas en [`src/guarda_tokens/cli.py`](../../src/guarda_tokens/cli.py) como `gt setup` (`--project-root`, `--no-install`, `--no-integrations`), `gt update` (`--no-reinstall`) y `gt uninstall` (`--purge`, `--dry-run`, `--keep-package`).
+- Enriquecido `diagnosticar_ecosistema()` (`gt doctor`) en [`src/guarda_tokens/ecosistema.py`](../../src/guarda_tokens/ecosistema.py) con el bloque `instalacion` (`modo`, `paquete_ruta`, `project_root`, `project_root_valido`, `config_usuario`) y el estado de `estadisticas_db`.
+- Anadida prueba integral `test_ciclo_vida_global_setup_update_doctor_uninstall` en [`tests/test_guarda_tokens.py`](../../tests/test_guarda_tokens.py) cubriendo `setup`, `update` (con y sin reinstalacion), `doctor` y `uninstall` (`--dry-run`, normal preservando datos, y `--purge`).
+- Anadida `auto_actualizar_si_corresponde()` (TTL por defecto **24 h**, `GT_AUTO_UPDATE_TTL_S`, opt-out `GT_NO_AUTO_UPDATE=1`) en [`src/guarda_tokens/actualizador.py`](../../src/guarda_tokens/actualizador.py), conectada en [`src/guarda_tokens/cli.py`](../../src/guarda_tokens/cli.py) y probada en `test_auto_update_ttl_24h`.
+
+### Control estadistico persistente en SQLite de tokens ahorrados (`gt stats`, `/api/stats`)
+- Creado [`src/guarda_tokens/estadisticas.py`](../../src/guarda_tokens/estadisticas.py) con esquema SQLite en modo WAL (`eventos_ahorro`) en `~/.guarda-tokens/estadisticas_ahorro.db` (overrideable via `GT_STATS_DB` y desactivable con `GT_STATS_ENABLED=0`) para acumular estadisticas entre proyectos y sesiones sin contaminar repositorios ni almacenar contenido de archivos, prompts o secretos.
+- Medicion objetiva y conservadora (`1 token ≈ 4 bytes UTF-8`): `tipo_medicion="real"` cuando existe baseline medido (`fs.read` con rango o cache hit ETag, `code.symbols`, `log.summary` y salida bruta de `test.verify`) y `tipo_medicion="solo_salida"` en el resto para no inflar cifras.
+- Anadido parametro opcional `metricas` en `verificar_rapido()` ([`src/guarda_tokens/herramientas_ahorro.py`](../../src/guarda_tokens/herramientas_ahorro.py)) sin alterar la salida JSON compacta.
+- Integrado el registro automatico en [`src/guarda_tokens/arbol_motor.py`](../../src/guarda_tokens/arbol_motor.py), [`src/guarda_tokens/api.py`](../../src/guarda_tokens/api.py) (`GET /api/stats` y endpoints directos) y [`src/guarda_tokens/cli.py`](../../src/guarda_tokens/cli.py) (nuevo subcomando `gt stats` con `--db-path`, `--days`, `--op`, `--recent`, `--reset`).
+- Anadida constante `RUTA_DB_ESTADISTICAS` y `ESTADISTICAS_ACTIVAS` en [`src/guarda_tokens/configuracion.py`](../../src/guarda_tokens/configuracion.py) y registrado el modulo `estadisticas` en [`src/guarda_tokens/dependencias.py`](../../src/guarda_tokens/dependencias.py).
+- Anadida prueba unitaria `test_estadisticas_sqlite_ahorro_real_cache_y_privacidad` en [`tests/test_guarda_tokens.py`](../../tests/test_guarda_tokens.py) y validacion de `GET /api/stats` en [`tests/test_integracion_e2e.py`](../../tests/test_integracion_e2e.py).
+
+### `gt verify` autodetecta `src/` en `PYTHONPATH` y admite `--pythonpath`
+- Actualizado `verificar_rapido()` en [`src/guarda_tokens/herramientas_ahorro.py`](../../src/guarda_tokens/herramientas_ahorro.py) para anteponer automaticamente `src/` (desde `cwd` o el padre de `unittest_dir`) y las rutas recibidas en `pythonpath` al `PYTHONPATH` del subproceso `unittest` (preservando entradas previas sin duplicar).
+- Anadida opcion `--pythonpath` en [`src/guarda_tokens/cli.py`](../../src/guarda_tokens/cli.py) y reenvio de `pythonpath` en [`src/guarda_tokens/api.py`](../../src/guarda_tokens/api.py) (`/api/verify`) y [`src/guarda_tokens/arbol_motor.py`](../../src/guarda_tokens/arbol_motor.py) (`test.verify`).
+- Ampliada `test_verificar_rapido_y_clasificacion` en [`tests/test_guarda_tokens.py`](../../tests/test_guarda_tokens.py) y actualizada la guia de uso en [`recursos/integraciones/antigravity/AGENTS_RULE.md`](../../recursos/integraciones/antigravity/AGENTS_RULE.md) (incluyendo recordatorio de entrecomillar regex con `|` en PowerShell).
+
 ### Eliminada la obligacion y descarga automatica de `gtm` y `norma`
 - Eliminada la instalacion/clonacion automatica desde GitHub (`--install-missing`) en [`src/guarda_tokens/actualizador.py`](../../src/guarda_tokens/actualizador.py), [`src/guarda_tokens/cli.py`](../../src/guarda_tokens/cli.py), [`src/guarda_tokens/api.py`](../../src/guarda_tokens/api.py) y [`src/guarda_tokens/arbol_motor.py`](../../src/guarda_tokens/arbol_motor.py).
 - `gestion_pilar()` ahora solo comprueba disponibilidad de `gtm`/`norma` (y permite `--sync-ecosystem` si ya estan clonados localmente), devolviendo `accion: "ninguna"` cuando faltan.

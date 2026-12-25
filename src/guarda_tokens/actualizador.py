@@ -20,10 +20,19 @@ import re
 import shutil
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
 from guarda_tokens import __version__
+from guarda_tokens.configuracion import (
+    ahora_utc_iso,
+    guardar_config_usuario,
+    leer_config_usuario,
+    obtener_project_root,
+)
+
+AUTO_UPDATE_TTL_S_DEFECTO = 24 * 3600
 
 _RE_VERSION_INIT = re.compile(r'^__version__\s*=\s*["\']([^"\']+)["\']', re.MULTILINE)
 
@@ -131,8 +140,27 @@ def _generar_plugin_json(*, version: Optional[str] = None) -> str:
 
 
 def detectar_raiz_proyecto() -> Path:
-    """Devuelve la raiz del paquete/repositorio `Guarda Tokens`."""
-    return Path(__file__).resolve().parents[2]
+    """Devuelve la raiz del repositorio origen (`GT_PROJECT_ROOT` -> `config.json` -> fallback)."""
+    return obtener_project_root(fallback_file=Path(__file__))
+
+
+def _reinstalar_paquete_global(raiz: Path, *, python_bin: Optional[str] = None) -> dict[str, Any]:
+    """Reinstala el paquete `guarda-tokens` de forma global no-editable en `site-packages`."""
+    if not (raiz / "pyproject.toml").is_file():
+        return {"ok": False, "reinstalado": False, "error": f"No existe pyproject.toml en {raiz}"}
+    py = python_bin or sys.executable
+    rc, out, err = _run_cmd(
+        [py, "-m", "pip", "install", ".", "--no-build-isolation", "--no-deps"],
+        cwd=raiz,
+        timeout_s=120,
+    )
+    ok = rc == 0
+    return {
+        "ok": ok,
+        "reinstalado": ok,
+        "modo": "no-editable",
+        "output": (out or err)[-400:],
+    }
 
 
 def _run_cmd(
@@ -309,14 +337,17 @@ def auto_sincronizar_integraciones_si_desactualizadas(
     """
     if os.environ.get("GT_NO_AUTO_INTEGRATIONS") == "1":
         return []
+    raiz = project_root or detectar_raiz_proyecto()
+    if not (raiz / "recursos" / "integraciones").is_dir():
+        return []
     try:
-        estado = detectar_integraciones_locales(project_root=project_root, home=home)
+        estado = detectar_integraciones_locales(project_root=raiz, home=home)
         requiere_sync = any(
             item["detectado"] and item["plantilla_existe"] and not item["al_dia"]
             for item in estado
         )
         if requiere_sync:
-            return sincronizar_integraciones(project_root=project_root, home=home, check_only=False)
+            return sincronizar_integraciones(project_root=raiz, home=home, check_only=False)
         return [
             {**item, "accion": "sin_cambios" if item["detectado"] else "omitido"}
             for item in estado
@@ -376,6 +407,7 @@ def ejecutar_actualizacion(
     check_only: bool = False,
     pull: bool = True,
     update_integrations: bool = True,
+    reinstall_package: bool = True,
     sync_ecosystem: bool = False,
     tools_dir: Optional[Path] = None,
     home: Optional[Path] = None,
@@ -384,9 +416,22 @@ def ejecutar_actualizacion(
 ) -> dict[str, Any]:
     """Ejecuta `gt update` alineado con `gtm update`, sin instalar herramientas faltantes."""
     raiz = project_root or detectar_raiz_proyecto()
+    if not check_only and (raiz / "pyproject.toml").is_file():
+        guardar_config_usuario({"project_root": str(raiz.resolve())})
+
     git_info: dict[str, Any] = {"skipped": not pull}
     if pull:
         git_info = _estado_git_remoto(raiz, check_only=check_only, git_bin=git_bin)
+
+    paquete_global: dict[str, Any] = {"skipped": True}
+    if (
+        not check_only
+        and pull
+        and reinstall_package
+        and git_info.get("ok", True)
+        and (raiz / "pyproject.toml").is_file()
+    ):
+        paquete_global = _reinstalar_paquete_global(raiz, python_bin=python_bin)
 
     integraciones: list[dict[str, Any]] = []
     if update_integrations:
@@ -452,8 +497,179 @@ def ejecutar_actualizacion(
         "modo": "check" if check_only else "apply",
         "project_root": str(raiz),
         "git": git_info,
+        "paquete_global": paquete_global,
         "integraciones": integraciones,
         "integraciones_actualizadas": integraciones_actualizadas,
         "pilares": pilares,
         "pilares_faltantes": faltantes,
     }
+
+
+def ejecutar_setup(
+    project_root: Optional[Path] = None,
+    *,
+    install_package: bool = True,
+    update_integrations: bool = True,
+    home: Optional[Path] = None,
+    python_bin: Optional[str] = None,
+) -> dict[str, Any]:
+    """Configura `gt` globalmente (no-editable), guarda puntero del repo e integra agentes."""
+    from guarda_tokens.configuracion import ruta_config_usuario
+
+    raiz = (project_root or detectar_raiz_proyecto()).resolve()
+    if not (raiz / "pyproject.toml").is_file():
+        return {
+            "ok": False,
+            "tool": "gt",
+            "error": f"No existe pyproject.toml en la raiz indicada: {raiz}",
+            "project_root": str(raiz),
+        }
+
+    puntero_ok = guardar_config_usuario({"project_root": str(raiz)})
+    paquete_global: dict[str, Any] = {"skipped": not install_package}
+    if install_package:
+        paquete_global = _reinstalar_paquete_global(raiz, python_bin=python_bin)
+
+    integraciones: list[dict[str, Any]] = []
+    if update_integrations and (raiz / "recursos" / "integraciones").is_dir():
+        integraciones = sincronizar_integraciones(raiz, home=home, check_only=False)
+
+    ok_pkg = bool(paquete_global.get("ok", True)) if install_package else True
+    return {
+        "ok": puntero_ok and ok_pkg,
+        "tool": "gt",
+        "version": _leer_version_en_disco(raiz),
+        "project_root": str(raiz),
+        "config_usuario": str(ruta_config_usuario()),
+        "puntero_guardado": puntero_ok,
+        "paquete_global": paquete_global,
+        "integraciones": integraciones,
+    }
+
+
+def ejecutar_desinstalacion(
+    *,
+    purge: bool = False,
+    dry_run: bool = False,
+    remove_package: bool = True,
+    home: Optional[Path] = None,
+    python_bin: Optional[str] = None,
+) -> dict[str, Any]:
+    """Desinstala integraciones, puntero y paquete global preservando datos salvo `--purge`."""
+    from guarda_tokens.configuracion import dir_datos_usuario, ruta_config_usuario
+
+    base_home = Path(home) if home is not None else Path.home()
+    eliminados_integraciones: list[str] = []
+    for meta in _DESTINOS_INTEGRACION:
+        destino_dir = base_home / meta["install_dir_rel"]
+        if destino_dir.is_dir():
+            eliminados_integraciones.append(str(destino_dir))
+            if not dry_run:
+                shutil.rmtree(destino_dir, ignore_errors=True)
+
+    cfg_path = ruta_config_usuario()
+    cfg_eliminado = False
+    if cfg_path.is_file():
+        cfg_eliminado = True
+        if not dry_run:
+            try:
+                cfg_path.unlink()
+            except OSError:
+                cfg_eliminado = False
+
+    datos_dir = dir_datos_usuario()
+    datos_eliminados = False
+    if purge and datos_dir.exists():
+        datos_eliminados = True
+        if not dry_run:
+            shutil.rmtree(datos_dir, ignore_errors=True)
+
+    paquete_res: dict[str, Any] = {"skipped": not remove_package or dry_run}
+    if remove_package and not dry_run:
+        py = python_bin or sys.executable
+        rc, out, err = _run_cmd([py, "-m", "pip", "uninstall", "-y", "guarda-tokens"], timeout_s=60)
+        paquete_res = {"ok": rc == 0, "output": (out or err)[-400:]}
+
+    ok_pkg = bool(paquete_res.get("ok", True)) if (remove_package and not dry_run) else True
+    return {
+        "ok": ok_pkg,
+        "tool": "gt",
+        "dry_run": dry_run,
+        "purge": purge,
+        "integraciones_eliminadas": eliminados_integraciones,
+        "config_eliminado": cfg_eliminado,
+        "datos_dir": str(datos_dir),
+        "datos_eliminados": datos_eliminados,
+        "paquete_global": paquete_res,
+    }
+
+
+def _ttl_auto_update_s() -> int:
+    raw = os.environ.get("GT_AUTO_UPDATE_TTL_S")
+    if raw and raw.strip().isdigit():
+        return max(1, int(raw.strip()))
+    return AUTO_UPDATE_TTL_S_DEFECTO
+
+
+def auto_actualizar_si_corresponde(
+    project_root: Optional[Path] = None,
+    *,
+    home: Optional[Path] = None,
+    git_bin: str = "git",
+    python_bin: Optional[str] = None,
+) -> dict[str, Any]:
+    """Comprueba y aplica actualizaciones desde GitHub como maximo 1 vez cada 24h (TTL).
+
+    Disenado para no frenar ni romper comandos normales en entornos offline o
+    sandbox. Desactivable con `GT_NO_AUTO_UPDATE=1`.
+    """
+    if os.environ.get("GT_NO_AUTO_UPDATE", "").strip().lower() in ("1", "true", "yes", "on"):
+        return {"ok": True, "accion": "desactivado"}
+    if os.environ.get("GT_INTERNAL_POST_PULL") == "1":
+        return {"ok": True, "accion": "omitido_interno"}
+
+    try:
+        cfg = leer_config_usuario()
+        ahora = datetime.now(timezone.utc)
+        ttl_s = _ttl_auto_update_s()
+        ultimo_str = cfg.get("ultimo_auto_update")
+        if isinstance(ultimo_str, str) and ultimo_str.strip():
+            try:
+                ultimo_dt = datetime.fromisoformat(ultimo_str.replace("Z", "+00:00"))
+                if ultimo_dt.tzinfo is None:
+                    ultimo_dt = ultimo_dt.replace(tzinfo=timezone.utc)
+                if (ahora - ultimo_dt).total_seconds() < ttl_s:
+                    return {"ok": True, "accion": "omitido_ttl"}
+            except ValueError:
+                pass
+
+        raiz = project_root or detectar_raiz_proyecto()
+        if not (raiz / ".git").exists() or not (raiz / "pyproject.toml").is_file():
+            return {"ok": True, "accion": "sin_repo_git"}
+
+        # Registrar timestamp antes de la red para evitar reintentos continuos si no hay conexion.
+        guardar_config_usuario({"ultimo_auto_update": ahora_utc_iso()})
+
+        estado = _estado_git_remoto(raiz, check_only=True, git_bin=git_bin)
+        if not estado.get("ok"):
+            return {"ok": False, "accion": "error_fetch", "detalle": estado.get("error")}
+        if not estado.get("update_available"):
+            return {"ok": True, "accion": "al_dia"}
+
+        res = ejecutar_actualizacion(
+            project_root=raiz,
+            check_only=False,
+            pull=True,
+            update_integrations=True,
+            reinstall_package=True,
+            home=home,
+            git_bin=git_bin,
+            python_bin=python_bin,
+        )
+        return {
+            "ok": bool(res.get("ok")),
+            "accion": "actualizado" if res.get("ok") else "error_actualizacion",
+            "version": res.get("version"),
+        }
+    except Exception:
+        return {"ok": False, "accion": "error_silencioso"}

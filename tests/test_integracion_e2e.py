@@ -217,6 +217,14 @@ class TestIntegracionE2E(unittest.TestCase):
                 self.assertIn("gtm", doc["herramientas"])
                 self.assertIn("norma", doc["herramientas"])
 
+                # GET /api/stats (aislado a BD temporal via query db_path)
+                stats_db = Path(tmp) / "api_stats.db"
+                st, stats = _http_json(f"{base}/api/stats?db_path={stats_db}")
+                self.assertEqual(st, 200)
+                self.assertTrue(stats["ok"])
+                self.assertIn("resumen", stats)
+                self.assertIn("por_operacion", stats)
+
                 # POST /api/update (check_only, sin pull ni red)
                 upd_body = json.dumps({"check_only": True, "pull": False}).encode("utf-8")
                 st, upd = _http_json(f"{base}/api/update", method="POST", body=upd_body)

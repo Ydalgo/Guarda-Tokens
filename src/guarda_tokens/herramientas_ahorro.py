@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import ast
+import os
 import re
 import sqlite3
 import subprocess
@@ -122,14 +123,18 @@ def verificar_rapido(
     unittest_dir: Optional[str] = None,
     unittest_pattern: Optional[str] = None,
     python_bin: Optional[str] = None,
+    pythonpath: Optional[list[str]] = None,
+    metricas: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Ejecuta `py_compile`, `node --check` y `unittest` devolviendo un JSON compacto."""
     py = python_bin or sys.executable
     fallos: list[dict[str, str]] = []
     resumen_pasos: list[str] = []
+    bytes_brutos = 0
 
     if archivos_py:
         r = subprocess.run([py, "-m", "py_compile", *archivos_py], capture_output=True, text=True)
+        bytes_brutos += len(((r.stderr or "") + (r.stdout or "")).encode("utf-8", errors="replace"))
         if r.returncode != 0:
             fallos.append({"paso": "py_compile", "detalle": (r.stderr or r.stdout).strip()[:400]})
         else:
@@ -137,24 +142,48 @@ def verificar_rapido(
 
     for js in (archivos_js or []):
         r = subprocess.run(["node", "--check", js], capture_output=True, text=True)
+        bytes_brutos += len(((r.stderr or "") + (r.stdout or "")).encode("utf-8", errors="replace"))
         if r.returncode != 0:
             fallos.append({"paso": f"node:{js}", "detalle": (r.stderr or r.stdout).strip()[:400]})
         else:
             resumen_pasos.append(f"node:{Path(js).name} OK")
 
     if unittest_dir and unittest_pattern:
+        env = os.environ.copy()
+        extra_paths: list[str] = []
+        for ruta_pp in (pythonpath or []):
+            if ruta_pp:
+                extra_paths.append(str(Path(ruta_pp).resolve()))
+        candidatos_src = [Path.cwd() / "src", Path(unittest_dir).resolve().parent / "src"]
+        for cand in candidatos_src:
+            if cand.is_dir():
+                extra_paths.append(str(cand.resolve()))
+        if extra_paths:
+            actual = [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p]
+            combinado: list[str] = []
+            for p in [*extra_paths, *actual]:
+                if p not in combinado:
+                    combinado.append(p)
+            env["PYTHONPATH"] = os.pathsep.join(combinado)
+
         r = subprocess.run(
             [py, "-m", "unittest", "discover", "-s", unittest_dir, "-p", unittest_pattern],
             capture_output=True,
             text=True,
+            env=env,
         )
         salida = (r.stderr or "") + "\n" + (r.stdout or "")
+        bytes_brutos += len(salida.encode("utf-8", errors="replace"))
         m_ran = re.search(r"Ran\s+(\d+)\s+tests?\s+in\s+([0-9.]+s)", salida)
         if r.returncode != 0:
             fallos.append({"paso": f"unittest:{unittest_pattern}", "detalle": salida.strip()[-600:]})
         else:
             etiq = f"{m_ran.group(1)} OK ({m_ran.group(2)})" if m_ran else "OK"
             resumen_pasos.append(f"unittest:{etiq}")
+
+    if metricas is not None:
+        metricas["bytes_baseline"] = bytes_brutos
+        metricas["tipo_medicion"] = "real" if bytes_brutos > 0 else "solo_salida"
 
     return {"ok": len(fallos) == 0, "resumen": " | ".join(resumen_pasos), "fallos": fallos}
 
