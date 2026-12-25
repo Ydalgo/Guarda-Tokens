@@ -2,6 +2,11 @@
 
 ## [Sin publicar]
 
+### Diff en memoria para `fs.read` y lectura en lote (`gt read-batch`)
+- [`src/guarda_tokens/arbol_motor.py`](../../src/guarda_tokens/arbol_motor.py): `MotorArbolHibrido._nodo_fs_read()` conserva el ultimo rango en RAM (`_cache_contenido`, nunca en SQLite por privacidad) y devuelve `es_diff: true` con `diff` compacto cuando el archivo cambio y el diff es mas pequeno que el rango completo.
+- Anadido nodo `fs.read_batch` y comando `gt read-batch` en [`src/guarda_tokens/cli.py`](../../src/guarda_tokens/cli.py) para leer multiples `ruta`, `ruta:L1-L2` o `ruta#simbolo` en 1 sola llamada.
+- Anadida prueba `test_fs_read_diff_en_memoria_y_read_batch` en [`tests/test_guarda_tokens.py`](../../tests/test_guarda_tokens.py).
+
 ### `gt search --group`, cache ETag en `gt symbols` y baseline real en `search`/`tree`
 - [`src/guarda_tokens/herramientas_ahorro.py`](../../src/guarda_tokens/herramientas_ahorro.py): `buscar_json()` admite `agrupado=True` (`--group` en `gt search`, `group: true` en `code.search`) para agrupar coincidencias por archivo (`por_archivo: {"ruta": [[linea, texto], ...]}`) y `metricas` para medir baseline real de lineas completas.
 - [`src/guarda_tokens/arbol_motor.py`](../../src/guarda_tokens/arbol_motor.py) y [`src/guarda_tokens/cli.py`](../../src/guarda_tokens/cli.py): `code.symbols` (`gt symbols --etag --fresh`) reutiliza `cache_etag_lecturas`, y `listar_arbol_compacto()` (`gt tree`) reporta `bytes_baseline` real via `metricas`.

@@ -1426,6 +1426,43 @@ class TestGuardaTokens(unittest.TestCase):
                 self.assertFalse(s3["sin_cambios"])
                 self.assertEqual(s3["total"], 2)
 
+    def test_fs_read_diff_en_memoria_y_read_batch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            grande = root / "grande.py"
+            lineas_orig = [f"v_{i} = {i}" for i in range(40)]
+            grande.write_text("\n".join(lineas_orig) + "\n", encoding="utf-8")
+
+            otro = root / "otro.py"
+            otro.write_text("def hola():\n    return 'ok'\n", encoding="utf-8")
+
+            motor = MotorArbolHibrido()
+            # 1. Primera lectura llena cache en memoria
+            r1 = motor.ejecutar("fs.read", {"path": str(grande), "start": 1, "end": 40})
+            self.assertTrue(r1["ok"])
+            self.assertFalse(r1.get("es_diff", False))
+
+            # 2. Cambiar 1 linea de 40 -> devuelve diff compacto mas pequeno que el rango
+            lineas_mod = list(lineas_orig)
+            lineas_mod[20] = "v_20 = 99999"
+            grande.write_text("\n".join(lineas_mod) + "\n", encoding="utf-8")
+            r2 = motor.ejecutar("fs.read", {"path": str(grande), "start": 1, "end": 40})
+            self.assertTrue(r2["ok"])
+            self.assertTrue(r2.get("es_diff"))
+            self.assertIn("+v_20 = 99999", r2["diff"])
+            self.assertNotIn("contenido", r2)
+
+            # 3. fs.read_batch lee rango + simbolo en 1 sola llamada
+            rb = motor.ejecutar(
+                "fs.read_batch",
+                {"items": [f"{grande}:1-3", f"{otro}#hola"], "fresh": True},
+            )
+            self.assertTrue(rb["ok"])
+            self.assertEqual(rb["total"], 2)
+            self.assertEqual(rb["items"][0]["rango"], [1, 3])
+            self.assertEqual(rb["items"][1]["simbolo"], "hola")
+            self.assertIn("return 'ok'", rb["items"][1]["contenido"])
+
 
 if __name__ == "__main__":
     unittest.main()

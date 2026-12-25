@@ -13,8 +13,10 @@ Combina:
 
 from __future__ import annotations
 
+import difflib
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -51,6 +53,18 @@ from guarda_tokens.jobs import GestorJobs
 from guarda_tokens.json_reparador import reparar_json, validar_esquema
 
 HandlerNodo = Callable[[dict[str, Any]], dict[str, Any]]
+
+
+def _parsear_spec_batch(spec: str) -> dict[str, Any]:
+    """Parsea specs compactas `ruta`, `ruta:L1-L2` o `ruta#simbolo` (soporta `C:\\...`)."""
+    s = (spec or "").strip()
+    if "#" in s:
+        ruta, sym = s.rsplit("#", 1)
+        return {"path": ruta, "symbol": sym}
+    m = re.match(r"^(.*):(\d+)-(\d+)$", s)
+    if m:
+        return {"path": m.group(1), "start": int(m.group(2)), "end": int(m.group(3))}
+    return {"path": s}
 
 
 def listar_arbol_compacto(
@@ -164,12 +178,14 @@ class MotorArbolHibrido:
 
     def __init__(self, gestor_jobs: Optional[GestorJobs] = None) -> None:
         self._cache_etag: dict[str, str] = {}
+        self._cache_contenido: dict[str, list[str]] = {}
         self.gestor_jobs = gestor_jobs
         self._telemetria: dict[str, dict[str, int]] = defaultdict(
             lambda: {"llamadas": 0, "errores": 0, "bytes_salida": 0, "cache_hits": 0}
         )
         self._nodos: dict[str, HandlerNodo] = {
             "fs.read": self._nodo_fs_read,
+            "fs.read_batch": self._nodo_fs_read_batch,
             "fs.tree": self._nodo_fs_tree,
             "code.symbols": self._nodo_code_symbols,
             "code.search": self._nodo_code_search,
@@ -337,8 +353,35 @@ class MotorArbolHibrido:
         lineas = p.read_text(encoding="utf-8", errors="replace").splitlines()
         inicio = max(1, start_req)
         fin = max(inicio, min(len(lineas), end_req))
+        slice_nuevo = lineas[inicio - 1 : fin]
+        contenido_nuevo = "\n".join(slice_nuevo)
+        prev_slice = None if fresh else self._cache_contenido.get(clave)
+
         self._cache_etag[clave] = etag_actual
+        self._cache_contenido[clave] = slice_nuevo
         guardar_etag_cache(clave, etag_actual)
+
+        # Solo en memoria (privacidad): devuelve diff compacto si ahorra tokens frente al rango completo.
+        if prev_slice is not None and prev_slice != slice_nuevo:
+            diff_lines = list(
+                difflib.unified_diff(prev_slice, slice_nuevo, lineterm="", n=2)
+            )
+            diff_text = "\n".join(diff_lines[2:]) if len(diff_lines) > 2 else "\n".join(diff_lines)
+            if diff_text and len(diff_text) < len(contenido_nuevo):
+                resp_diff: dict[str, Any] = {
+                    "ok": True,
+                    "sin_cambios": False,
+                    "es_diff": True,
+                    "etag": etag_actual,
+                    "path": str(p),
+                    "rango": [inicio, fin],
+                    "total_lineas": len(lineas),
+                    "diff": diff_text,
+                }
+                if sym_req:
+                    resp_diff["simbolo"] = str(sym_req)
+                return resp_diff
+
         resp: dict[str, Any] = {
             "ok": True,
             "sin_cambios": False,
@@ -346,11 +389,34 @@ class MotorArbolHibrido:
             "path": str(p),
             "rango": [inicio, fin],
             "total_lineas": len(lineas),
-            "contenido": "\n".join(lineas[inicio - 1 : fin]),
+            "contenido": contenido_nuevo,
         }
         if sym_req:
             resp["simbolo"] = str(sym_req)
         return resp
+
+    def _nodo_fs_read_batch(self, data: dict[str, Any]) -> dict[str, Any]:
+        """Lee multiples archivos/rangos/simbolos en 1 sola llamada."""
+        val = validar_esquema(data, requeridos=("items",), defaults={"fresh": False})
+        if not val["ok"]:
+            return val
+        items = val["data"]["items"]
+        if not isinstance(items, list) or not items:
+            return {"ok": False, "error": "'items' debe ser una lista no vacia de especificaciones."}
+        fresh = bool(val["data"].get("fresh"))
+        resultados: list[dict[str, Any]] = []
+        ok_todos = True
+        for it in items:
+            if isinstance(it, dict):
+                spec = {**it, "fresh": bool(it.get("fresh", fresh))}
+            else:
+                spec = _parsear_spec_batch(str(it))
+                spec["fresh"] = fresh
+            r = self._nodo_fs_read(spec)
+            if not r.get("ok"):
+                ok_todos = False
+            resultados.append(r)
+        return {"ok": ok_todos, "total": len(resultados), "items": resultados}
 
     def _nodo_fs_tree(self, data: dict[str, Any]) -> dict[str, Any]:
         return listar_arbol_compacto(
