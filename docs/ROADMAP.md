@@ -49,4 +49,62 @@ flowchart LR
 ## Fase 4 — Metricas de ahorro antes/despues y distribucion *(Completada)*
 - [x] Seccion `ahorro_estimado` en `gt report` / `GET /api/report` (`relecturas_evitables`, `pct_relecturas`, `polling_evitable`, `tokens_evitables_est` y desglose `por_nodo`).
 - [x] Suite completa verificada (**14/14 OK**) y documentacion conforme a `estandar-documentacion`.
-- [ ] Publicar commit/push/release en `Ydalgo/Guarda-Tokens` cuando el usuario lo autorice (nunca incluir `datos/`, `*.db` ni `*.salt`).
+- [x] Publicar commit/push/release en `Ydalgo/Guarda-Tokens` (nunca incluir `datos/`, `*.db` ni `*.salt`).
+
+---
+
+## Fase 5 — Estadisticas persistentes, ciclo global y paralelismo coste 0 *(Completada)*
+- [x] **`src/guarda_tokens/estadisticas.py`:** BD SQLite en modo WAL (`%LOCALAPPDATA%\guarda-tokens\estadisticas_ahorro.db`, `GT_STATS_DB`) con ahorro real medido (`fs.read`, `code.symbols`, `log.summary`, `test.verify`), privacidad estricta y fallback `?mode=ro&immutable=1`.
+- [x] **Medicion de paralelismo coste 0:** tabla `eventos_paralelismo` con sellos `inicio_utc`, `retorno_202_utc`, `fin_bg_utc`, `turno_liberado_utc`, `tiempo_bg_desacoplado_ms` vs `tiempo_paralelo_confirmado_ms`, y hook nativo `POST /api/job/turn-released`.
+- [x] **Ciclo de vida global no-editable (paridad con `gtm` y `norma`):** `gt setup`, `gt update` (reinstalacion no-editable + TTL 24 h), `gt doctor` y `gt uninstall` (`--dry-run`, `--purge`).
+- [x] **Regla Antigravity alineada con `gtm`:** `<!-- gt-version: 1.2.3 -->` y formato compacto de 3 puntos.
+- [x] Suite ampliada y verificada (**28/28 OK**).
+
+
+<!-- NORMA:AUTO:START -->
+## 2. Fases
+
+### Fase 0 - Fundacion
+>Fundacion del proyecto: AGENTS.md, INDICE.md, niveles UNIVERSALES/TECNOLOGIAS/PROCEDIMIENTOS/VERIFICACION
+
+- [ ] *Sin tareas asignadas*
+
+### Fase 1 - Contenido semilla
+>Contenido semilla: normas universales, tecnologias, procedimientos, criterios de verificacion
+
+- [ ] *Sin tareas asignadas*
+
+### Fase 2 - Funciones de normas
+>Funciones de normas: esquema v1, 19 acciones CLI, 17 herramientas MCP, API formal, personalizacion, adoptar
+
+- [ ] *Sin tareas asignadas*
+
+### Fase 2.1 - Coherencia y pruebas
+>Coherencia y pruebas: seccion Reglas, recuentos sincronizados, tokens en MCP, suite 27 tests en CI
+
+- [ ] *Sin tareas asignadas*
+
+### Fase 3 - Adopcion
+>Adopcion: repositorio publico, DCO, PQC, licencia/estructura, adoptar, primer proyecto real (GTM)
+
+- [ ] *Sin tareas asignadas*
+
+### Fase 4 - Consolidacion
+>Consolidacion: baterias genericas, verificar real, SBOM/SEC-SUP, controles v2, fragmentacion niveles, auditoria seguridad, renombrar, limite ficheros, NORMA-SEC-001
+
+- [ ] *Sin tareas asignadas*
+
+### Fase 4.1 - Automatizacion roadmap/CHANGELOG
+>Automatizacion determinista roadmap/CHANGELOG desde BD: fases<->tareas, tasks COMPLETED->releases, vistas activos/completados, event log, CLI/MCP sync, check en verificar
+
+- [ ] *Sin tareas asignadas*
+
+## Activos
+
+*Sin tareas activas*
+
+## Completados
+
+*Sin tareas completadas*
+
+<!-- NORMA:AUTO:END -->

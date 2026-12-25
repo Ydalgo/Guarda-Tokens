@@ -1,0 +1,74 @@
+{
+  "spdxVersion": "SPDX-2.3",
+  "dataLicense": "CC0-1.0",
+  "SPDXID": "SPDXRef-DOCUMENT",
+  "name": "sbom-guarda-tokens",
+  "documentNamespace": "https://spdx.org/spdxdocs/guarda-tokens-1.2.3",
+  "creationInfo": {
+    "created": "2026-12-25T10:31:57Z",
+    "creators": [
+      "Tool: norma-sbom 0.1.0"
+    ]
+  },
+  "comment": "SBOM generado por norma-sbom. Alcance: dependencias declaradas en manifiestos del arbol (runtime, desarrollo y construccion). Estados: declarada (solo manifiesto), resuelta (version fijada en lockfile), verificada (fichero local analizado con SHA-256). Campo temporal unico: creationInfo.created. Resumen: 1 paquete (1 declarada, 0 resueltas, 0 verificadas).",
+  "documentDescribes": [
+    "SPDXRef-Package-guarda-tokens"
+  ],
+  "packages": [
+    {
+      "name": "guarda-tokens",
+      "SPDXID": "SPDXRef-Package-guarda-tokens",
+      "supplier": "NOASSERTION",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": true,
+      "licenseDeclared": "EUPL-1.2 OR AGPL-3.0-only",
+      "licenseConcluded": "EUPL-1.2 OR AGPL-3.0-only",
+      "comment": "Paquete raiz del arbol analizado (manifiesto: pyproject.toml)",
+      "versionInfo": "1.2.3"
+    },
+    {
+      "name": "setuptools",
+      "SPDXID": "SPDXRef-Package-python-setuptools",
+      "supplier": "NOASSERTION",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "externalRefs": [
+        {
+          "category": "PACKAGE-MANAGER",
+          "type": "purl",
+          "value": "pkg:pypi/setuptools"
+        }
+      ],
+      "comment": "estado: declarada; origen: pyproject.toml; especificador declarado: >=68.0; alcance: construccion"
+    }
+  ],
+  "files": [
+    {
+      "fileName": "./pyproject.toml",
+      "SPDXID": "SPDXRef-File-pyproject.toml",
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "value": "3c1ad1ad3dc1c8ec59d930dba30fe68eb84ed9c92653b6b652c8c5cefadbc24c"
+        }
+      ]
+    }
+  ],
+  "relationships": [
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-guarda-tokens"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-guarda-tokens",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-File-pyproject.toml"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-guarda-tokens",
+      "relationshipType": "DEV_DEPENDENCY",
+      "relatedSpdxElement": "SPDXRef-Package-python-setuptools"
+    }
+  ]
+}
