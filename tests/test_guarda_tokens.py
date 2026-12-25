@@ -1225,6 +1225,60 @@ class TestGuardaTokens(unittest.TestCase):
                 self.assertEqual(rst["eliminados_paralelismo"], 2)
                 self.assertEqual(resumen_estadisticas(stats_db)["paralelismo"]["jobs_total"], 0)
 
+    def test_sellos_paralelismo_coste_cero(self) -> None:
+        from guarda_tokens.estadisticas import (
+            confirmar_sello_paralelismo,
+            registrar_evento_paralelismo,
+            resumen_estadisticas,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            stats_db = Path(tmp) / "stats.db"
+            # Job async de 60s con retorno 202 en 50ms
+            ok = registrar_evento_paralelismo(
+                "j-test60",
+                "test.verify",
+                modo="async_202",
+                estado="ok",
+                duracion_ms=60000,
+                sync_wait_ms=50,
+                inicio_utc="2026-12-25T10:00:00.000+00:00",
+                retorno_202_utc="2026-12-25T10:00:00.050+00:00",
+                fin_bg_utc="2026-12-25T10:01:00.050+00:00",
+                ruta_db=stats_db,
+            )
+            self.assertTrue(ok)
+
+            # Sin sello del host: tiempo_bg_desacoplado_ms == 59950, confirmado == 0
+            r0 = resumen_estadisticas(stats_db)["paralelismo"]
+            self.assertEqual(r0["tiempo_bg_desacoplado_ms"], 59950)
+            self.assertEqual(r0["jobs_confirmados"], 0)
+            self.assertEqual(r0["tiempo_paralelo_confirmado_ms"], 0)
+
+            # Con sello del host a los 20s -> confirmado exacto = 40050ms
+            conf = confirmar_sello_paralelismo(
+                "j-test60",
+                "2026-12-25T10:00:20.000+00:00",
+                fuente="hook_host",
+                ruta_db=stats_db,
+            )
+            self.assertTrue(conf["ok"])
+            self.assertEqual(conf["tiempo_paralelo_confirmado_ms"], 40050)
+
+            r1 = resumen_estadisticas(stats_db)["paralelismo"]
+            self.assertEqual(r1["jobs_confirmados"], 1)
+            self.assertEqual(r1["tiempo_paralelo_confirmado_ms"], 40050)
+
+            # Si el sello llega despues de fin_bg_utc -> confirmado = 0 (nunca infla)
+            conf_tarde = confirmar_sello_paralelismo(
+                "j-test60",
+                "2026-12-25T10:02:00.000+00:00",
+                fuente="audit_mensaje_usuario",
+                ruta_db=stats_db,
+            )
+            self.assertTrue(conf_tarde["ok"])
+            self.assertEqual(conf_tarde["tiempo_paralelo_confirmado_ms"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

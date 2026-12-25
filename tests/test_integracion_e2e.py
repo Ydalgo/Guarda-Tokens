@@ -224,6 +224,34 @@ class TestIntegracionE2E(unittest.TestCase):
                 self.assertTrue(stats["ok"])
                 self.assertIn("resumen", stats)
                 self.assertIn("por_operacion", stats)
+                self.assertIn("paralelismo", stats)
+
+                # POST /api/job/turn-released (hook coste 0 para host)
+                from guarda_tokens.estadisticas import registrar_evento_paralelismo
+
+                registrar_evento_paralelismo(
+                    "j-hook1",
+                    "test.verify",
+                    modo="async_202",
+                    estado="ok",
+                    duracion_ms=10000,
+                    sync_wait_ms=50,
+                    inicio_utc="2026-12-25T10:00:00+00:00",
+                    retorno_202_utc="2026-12-25T10:00:00.050+00:00",
+                    fin_bg_utc="2026-12-25T10:00:10.050+00:00",
+                    ruta_db=stats_db,
+                )
+                hook_body = json.dumps(
+                    {
+                        "job_id": "j-hook1",
+                        "turno_liberado_utc": "2026-12-25T10:00:03.050+00:00",
+                        "db_path": str(stats_db),
+                    }
+                ).encode("utf-8")
+                st, hk = _http_json(f"{base}/api/job/turn-released", method="POST", body=hook_body)
+                self.assertEqual(st, 200)
+                self.assertTrue(hk["ok"])
+                self.assertEqual(hk["tiempo_paralelo_confirmado_ms"], 7000)
 
                 # POST /api/update (check_only, sin pull ni red)
                 upd_body = json.dumps({"check_only": True, "pull": False}).encode("utf-8")

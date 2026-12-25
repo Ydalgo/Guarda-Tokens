@@ -30,6 +30,7 @@ from guarda_tokens.configuracion import (
 from guarda_tokens.ecosistema import diagnosticar_ecosistema
 from guarda_tokens.estadisticas import (
     bytes_json_salida,
+    confirmar_sello_paralelismo,
     estimar_baseline_archivo,
     registrar_evento_ahorro,
     resumen_estadisticas,
@@ -210,6 +211,16 @@ class HandlerGuardaTokens(BaseHTTPRequestHandler):
             )
             status = HTTPStatus.ACCEPTED if res.get("http_status") == 202 else HTTPStatus.OK
             self._enviar_json(status, res)
+            return
+        if ruta == "/api/job/turn-released":
+            # Hook nativo de host (0 tokens LLM): confirma el instante exacto en que se libero el input.
+            res = confirmar_sello_paralelismo(
+                job_id=str(body.get("job_id") or ""),
+                turno_liberado_utc=body.get("turno_liberado_utc"),
+                fuente=str(body.get("fuente") or "hook_host"),
+                ruta_db=body.get("db_path"),
+            )
+            self._enviar_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST, res)
             return
 
         if ruta == "/api/update":

@@ -176,6 +176,8 @@ class GestorJobs:
                 estado=str(sobre["estado"]),
                 duracion_ms=int(sobre["duracion_ms"]),
                 sync_wait_ms=int(sync_wait_ms),
+                inicio_utc=ahora,
+                fin_bg_utc=str(sobre["actualizado_utc"]),
             )
             return {
                 "http_status": 200,
@@ -188,6 +190,8 @@ class GestorJobs:
             }
 
         # Supero sync_wait_ms: cerrar turno del agente y vigilar en segundo plano.
+        retorno_202_utc = ahora_utc_iso()
+
         def _watcher() -> None:
             restante = max(0.05, float(estado_job["timeout_s"]) - (time.monotonic() - inicio_mono))
             if not listo.wait(timeout=restante):
@@ -205,6 +209,9 @@ class GestorJobs:
                 estado=str(sobre["estado"]),
                 duracion_ms=int(sobre["duracion_ms"]),
                 sync_wait_ms=int(sync_wait_ms),
+                inicio_utc=ahora,
+                retorno_202_utc=retorno_202_utc,
+                fin_bg_utc=str(sobre["actualizado_utc"]),
             )
             self._guardar(self._ruta_bandeja(job_id), sobre)
             if on_finish is not None:

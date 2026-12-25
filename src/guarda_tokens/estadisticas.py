@@ -62,10 +62,25 @@ CREATE TABLE IF NOT EXISTS eventos_paralelismo (
     duracion_ms INTEGER NOT NULL DEFAULT 0,
     espera_agente_ms INTEGER NOT NULL DEFAULT 0,
     tiempo_paralelo_ms INTEGER NOT NULL DEFAULT 0,
-    proyecto TEXT NOT NULL DEFAULT ''
+    proyecto TEXT NOT NULL DEFAULT '',
+    inicio_utc TEXT NOT NULL DEFAULT '',
+    retorno_202_utc TEXT NOT NULL DEFAULT '',
+    fin_bg_utc TEXT NOT NULL DEFAULT '',
+    turno_liberado_utc TEXT NOT NULL DEFAULT '',
+    tiempo_paralelo_confirmado_ms INTEGER NOT NULL DEFAULT 0,
+    fuente_sello TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_eventos_paralelismo_ts ON eventos_paralelismo(timestamp);
 """
+
+_COLS_PARALELISMO_EXTRA: tuple[tuple[str, str], ...] = (
+    ("inicio_utc", "TEXT NOT NULL DEFAULT ''"),
+    ("retorno_202_utc", "TEXT NOT NULL DEFAULT ''"),
+    ("fin_bg_utc", "TEXT NOT NULL DEFAULT ''"),
+    ("turno_liberado_utc", "TEXT NOT NULL DEFAULT ''"),
+    ("tiempo_paralelo_confirmado_ms", "INTEGER NOT NULL DEFAULT 0"),
+    ("fuente_sello", "TEXT NOT NULL DEFAULT ''"),
+)
 
 
 def resolver_ruta_db_estadisticas(ruta_db: Optional[str | Path] = None) -> Path:
@@ -97,12 +112,31 @@ def tokens_desde_bytes(n_bytes: int) -> int:
     return (n + 3) // 4
 
 
+def _migrar_columnas_paralelismo(conn: sqlite3.Connection) -> None:
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(eventos_paralelismo);")}
+    for nombre, ddl in _COLS_PARALELISMO_EXTRA:
+        if nombre not in cols:
+            conn.execute(f"ALTER TABLE eventos_paralelismo ADD COLUMN {nombre} {ddl};")
+
+
+def _parsear_iso_utc(valor: str) -> Optional[datetime]:
+    s = (valor or "").strip()
+    if not s:
+        return None
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
 def _conectar_rw(ruta_db: Path) -> sqlite3.Connection:
     ruta_db.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(ruta_db), timeout=0.5)
     conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA busy_timeout=500;")
     conn.executescript(_ESQUEMA_SQL)
+    _migrar_columnas_paralelismo(conn)
     return conn
 
 
@@ -277,10 +311,13 @@ def registrar_evento_paralelismo(
     estado: str,
     duracion_ms: int,
     sync_wait_ms: int,
+    inicio_utc: str = "",
+    retorno_202_utc: str = "",
+    fin_bg_utc: str = "",
     proyecto: Optional[str] = None,
     ruta_db: Optional[str | Path] = None,
 ) -> bool:
-    """Registra en SQLite el tiempo que el agente pudo trabajar en paralelo (`async_202`)."""
+    """Registra en SQLite el tiempo desacoplado en segundo plano y sus sellos UTC."""
     if not estadisticas_habilitadas() and ruta_db is None:
         return False
 
@@ -302,8 +339,9 @@ def registrar_evento_paralelismo(
             """
             INSERT INTO eventos_paralelismo (
                 timestamp, job_id, nodo, modo, estado,
-                duracion_ms, espera_agente_ms, tiempo_paralelo_ms, proyecto
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+                duracion_ms, espera_agente_ms, tiempo_paralelo_ms, proyecto,
+                inicio_utc, retorno_202_utc, fin_bg_utc
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """,
             (
                 ahora_utc_iso(),
@@ -315,12 +353,90 @@ def registrar_evento_paralelismo(
                 espera,
                 paralelo,
                 proy,
+                str(inicio_utc or "")[:40],
+                str(retorno_202_utc or "")[:40],
+                str(fin_bg_utc or "")[:40],
             ),
         )
         conn.commit()
         return True
     except Exception:
         return False
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def confirmar_sello_paralelismo(
+    job_id: str,
+    turno_liberado_utc: Optional[str] = None,
+    *,
+    fuente: str = "hook_host",
+    ruta_db: Optional[str | Path] = None,
+) -> dict[str, Any]:
+    """Confirma tiempo real en paralelo (coste 0 tokens) con un sello del host o `gt audit`.
+
+    Calcula `tiempo_paralelo_confirmado_ms = max(0, fin_bg_utc - max(retorno_202_utc, turno_liberado_utc))`.
+    Si el host libero el input despues de terminar el job, el tiempo confirmado es 0.
+    """
+    if not job_id or not str(job_id).strip():
+        return {"ok": False, "error": "job_id requerido"}
+    sello_str = (turno_liberado_utc or ahora_utc_iso()).strip()
+    dt_sello = _parsear_iso_utc(sello_str)
+    if dt_sello is None:
+        return {"ok": False, "error": f"Timestamp ISO-8601 invalido: {sello_str!r}"}
+
+    fuente_norm = str(fuente or "hook_host")[:32]
+    destino = resolver_ruta_db_estadisticas(ruta_db)
+    if not destino.is_file():
+        return {"ok": False, "error": f"No existe la BD: {destino}"}
+
+    conn: Optional[sqlite3.Connection] = None
+    try:
+        conn = _conectar_rw(destino)
+        row = conn.execute(
+            """
+            SELECT id, retorno_202_utc, fin_bg_utc, modo
+            FROM eventos_paralelismo
+            WHERE job_id = ?
+            ORDER BY id DESC
+            LIMIT 1;
+            """,
+            (str(job_id).strip(),),
+        ).fetchone()
+        if row is None:
+            return {"ok": False, "error": f"Job no encontrado en estadisticas: {job_id}"}
+
+        row_id, ret_str, fin_str, modo = row
+        confirmado_ms = 0
+        if modo == "async_202":
+            dt_fin = _parsear_iso_utc(str(fin_str or ""))
+            dt_ret = _parsear_iso_utc(str(ret_str or ""))
+            if dt_fin is not None:
+                dt_inicio_real = max(dt_ret, dt_sello) if dt_ret is not None else dt_sello
+                confirmado_ms = max(0, int((dt_fin - dt_inicio_real).total_seconds() * 1000))
+
+        conn.execute(
+            """
+            UPDATE eventos_paralelismo
+            SET turno_liberado_utc = ?, tiempo_paralelo_confirmado_ms = ?, fuente_sello = ?
+            WHERE id = ?;
+            """,
+            (dt_sello.isoformat(), confirmado_ms, fuente_norm, int(row_id)),
+        )
+        conn.commit()
+        return {
+            "ok": True,
+            "job_id": str(job_id).strip(),
+            "turno_liberado_utc": dt_sello.isoformat(),
+            "fuente_sello": fuente_norm,
+            "tiempo_paralelo_confirmado_ms": confirmado_ms,
+        }
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
     finally:
         if conn is not None:
             try:
@@ -369,8 +485,11 @@ def resumen_estadisticas(
                 "jobs_total": 0,
                 "jobs_sync": 0,
                 "jobs_async": 0,
+                "jobs_confirmados": 0,
                 "tiempo_total_bg_ms": 0,
                 "tiempo_espera_ms": 0,
+                "tiempo_bg_desacoplado_ms": 0,
+                "tiempo_paralelo_confirmado_ms": 0,
                 "tiempo_paralelo_ms": 0,
             },
             "recientes": [],
@@ -511,14 +630,19 @@ def resumen_estadisticas(
             "jobs_total": 0,
             "jobs_sync": 0,
             "jobs_async": 0,
+            "jobs_confirmados": 0,
             "tiempo_total_bg_ms": 0,
             "tiempo_espera_ms": 0,
+            "tiempo_bg_desacoplado_ms": 0,
+            "tiempo_paralelo_confirmado_ms": 0,
             "tiempo_paralelo_ms": 0,
         }
         tiene_par = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='eventos_paralelismo';"
         ).fetchone()
         if tiene_par:
+            cols_p = {r[1] for r in conn.execute("PRAGMA table_info(eventos_paralelismo);")}
+            tiene_conf = "tiempo_paralelo_confirmado_ms" in cols_p and "fuente_sello" in cols_p
             conds_p: list[str] = []
             params_p: list[Any] = []
             if dias is not None and int(dias) > 0:
@@ -529,6 +653,12 @@ def resumen_estadisticas(
                 conds_p.append("nodo = ?")
                 params_p.append(str(operacion))
             where_p = f"WHERE {' AND '.join(conds_p)}" if conds_p else ""
+            expr_conf = (
+                "COALESCE(SUM(CASE WHEN fuente_sello != '' THEN 1 ELSE 0 END), 0), "
+                "COALESCE(SUM(tiempo_paralelo_confirmado_ms), 0)"
+                if tiene_conf
+                else "0, 0"
+            )
             row_p = conn.execute(
                 f"""
                 SELECT
@@ -537,20 +667,25 @@ def resumen_estadisticas(
                     COALESCE(SUM(CASE WHEN modo = 'async_202' THEN 1 ELSE 0 END), 0),
                     COALESCE(SUM(duracion_ms), 0),
                     COALESCE(SUM(espera_agente_ms), 0),
-                    COALESCE(SUM(tiempo_paralelo_ms), 0)
+                    COALESCE(SUM(tiempo_paralelo_ms), 0),
+                    {expr_conf}
                 FROM eventos_paralelismo
                 {where_p};
                 """,
                 params_p,
             ).fetchone()
             if row_p:
+                bg_ms = int(row_p[5] or 0)
                 paralelismo = {
                     "jobs_total": int(row_p[0] or 0),
                     "jobs_sync": int(row_p[1] or 0),
                     "jobs_async": int(row_p[2] or 0),
+                    "jobs_confirmados": int(row_p[6] or 0),
                     "tiempo_total_bg_ms": int(row_p[3] or 0),
                     "tiempo_espera_ms": int(row_p[4] or 0),
-                    "tiempo_paralelo_ms": int(row_p[5] or 0),
+                    "tiempo_bg_desacoplado_ms": bg_ms,
+                    "tiempo_paralelo_confirmado_ms": int(row_p[7] or 0),
+                    "tiempo_paralelo_ms": bg_ms,
                 }
     finally:
         conn.close()
