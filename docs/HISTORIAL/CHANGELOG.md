@@ -2,6 +2,10 @@
 
 ## [Sin publicar]
 
+### Regla instalada de Antigravity alineada con `gtm` y limpieza de restos pip
+- Alineada [`recursos/integraciones/antigravity/AGENTS_RULE.md`](../../recursos/integraciones/antigravity/AGENTS_RULE.md) con el formato compacto de `gtm` (`<!-- gt-version: 1.2.3 -->`, 3 puntos: uso clave + cero polling, herramientas opcionales, fallback en 1 linea), incluyendo `gt stats`.
+- Eliminadas carpetas huerfanas `~uarda_tokens` y `~uarda_tokens-1.2.3.dist-info` en `site-packages` tras un intento de reinstalacion con `gt.exe` bloqueado; confirmado `gt` instalado global **no-editable**.
+
 ### Medicion de tiempo en paralelo (`eventos_paralelismo`) en `gt stats`
 - Anadida tabla `eventos_paralelismo` y funcion `registrar_evento_paralelismo()` en [`src/guarda_tokens/estadisticas.py`](../../src/guarda_tokens/estadisticas.py) (en la misma BD `estadisticas_ahorro.db`, sin romper esquemas previos).
 - Conectado en [`src/guarda_tokens/jobs.py`](../../src/guarda_tokens/jobs.py) para registrar cada job `sync` y `async_202`, midiendo `duracion_ms`, `espera_agente_ms` y `tiempo_paralelo_ms = max(0, duracion_ms - sync_wait_ms)`.
